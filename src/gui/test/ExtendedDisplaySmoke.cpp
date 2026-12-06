@@ -72,14 +72,21 @@ int main(int argc, char** argv) {
     const auto* firstChoices = viewer->findChild<QActionGroup*>();
     const auto* secondChoices = second->findChild<QActionGroup*>();
     if (!firstChoices || !secondChoices || !firstChoices->checkedAction() || !secondChoices->checkedAction()) return 12;
+    QMenu* macModes = nullptr;
+    for (auto* menu : viewer->findChildren<QMenu*>())
+        if (menu->title()=="Mac display modes") macModes=menu;
+    if (!macModes) return 25;
+    QMetaObject::invokeMethod(macModes,"aboutToShow");
     QAction* automatic = firstChoices->checkedAction();
     QAction* fixed = nullptr;
+    QAction* macFixed = nullptr;
     for (auto* action : firstChoices->actions()) {
         const QSize mode=action->data().toSize();
         if (mode.width()>2560 || mode.height()>1440) return 22;
         if (mode==QSize(2560,1440)) fixed=action;
+        if (mode==QSize(1512,982) && macModes->actions().contains(action)) macFixed=action;
     }
-    if (!fixed) return 13;
+    if (!fixed || !macFixed) return 13;
     QAction* systemInput=nullptr;
     for (auto* a : viewer->findChildren<QAction*>())
         if (a->text()=="Windows system pointer") systemInput=a;
@@ -98,6 +105,7 @@ int main(int argc, char** argv) {
     bool firstClosed = false, secondUpdated = false, fixedRequested = false, backToAuto = false;
     bool previewed=false, refined=false, resized=false;
     bool landscapeCapped=false;
+    bool macRequested=false;
     QTimer timer;
     QObject::connect(&timer,&QTimer::timeout,[&]{
         core.poll([&](uint32_t id, const std::string& m){
@@ -154,8 +162,14 @@ int main(int argc, char** argv) {
                     if (requested!=QSize(2160,1440)) { app.exit(23); return; }
                     landscapeCapped=true;
                     viewer->resize(2000,3000);
-                } else if (landscapeCapped) {
+                } else if (landscapeCapped && !macRequested) {
                     if (requested!=QSize(1440,2160)) { app.exit(24); return; }
+                    macRequested=true;
+                    macFixed->trigger();
+                } else if (macRequested) {
+                    QMetaObject::invokeMethod(macModes,"aboutToShow");
+                    if (requested!=QSize(1512,982) || !firstChoices->checkedAction() ||
+                        firstChoices->checkedAction()->data().toSize()!=requested) { app.exit(26); return; }
                     viewer->close();
                 }
             }

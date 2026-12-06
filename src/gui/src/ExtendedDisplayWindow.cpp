@@ -6,6 +6,7 @@
 #ifdef Q_OS_MAC
 void configureDisplaySpace(WId);
 bool displaySpaceVisible(WId);
+QList<QSize> macDisplayModes(WId);
 #endif
 #include <QActionGroup>
 #include <QMenuBar>
@@ -135,17 +136,41 @@ void ExtendedDisplayWindow::createDisplayMenus() {
     auto* bar = new QMenuBar(this);
     auto* menu = bar->addMenu(tr("Resolution"));
     auto* choices = new QActionGroup(menu);
-    const QSize sizes[] = {{}, {1280,720}, {1920,1080}, {1920,1200},
-                           {display_wire::maxLongEdge,display_wire::maxShortEdge}};
-    for (const QSize& size : sizes) {
+    auto addSize = [this,choices](QMenu* parent, const QSize& size) {
         const QString label = size.isEmpty() ? tr("Automatic (match window)") :
                               tr("%1 × %2").arg(size.width()).arg(size.height());
-        auto* action = menu->addAction(label);
+        auto* action = parent->addAction(label);
         action->setData(size);
         action->setCheckable(true);
         choices->addAction(action);
-        action->setChecked(size.isEmpty());
-    }
+        action->setChecked(size == fixedResolution_);
+    };
+    const QList<QSize> standard = {{}, {1280,720}, {1920,1080},
+                                   {display_wire::maxLongEdge,display_wire::maxShortEdge}};
+    for (const auto& size : standard) addSize(menu,size);
+    auto* mac = menu->addMenu(tr("Mac display modes"));
+    auto populateMacModes = [this,mac,standard,addSize](QList<QSize> modes) {
+        modes.append({{1280,800}, {1440,900}, {1470,956}, {1512,982}, {1680,1050},
+                      {1710,1107}, {1728,1117}, {1920,1200}, {2304,1440}});
+        // Keep a fixed choice available when the viewer moves to another monitor.
+        modes.append(fixedResolution_);
+        std::sort(modes.begin(),modes.end(),[](QSize a,QSize b) {
+            return a.width()==b.width() ? a.height()<b.height() : a.width()<b.width();
+        });
+        modes.erase(std::unique(modes.begin(),modes.end()),modes.end());
+        mac->clear();
+        for (const QSize& size : modes) {
+            if (display_wire::supportedResolution(size.width(),size.height()) && !standard.contains(size))
+                addSize(mac,size);
+        }
+    };
+    populateMacModes({});
+#ifdef Q_OS_MAC
+    connect(mac,&QMenu::aboutToShow,this,[this,populateMacModes] {
+        const WId view = QGuiApplication::platformName()=="cocoa" ? winId() : 0;
+        populateMacModes(macDisplayModes(view));
+    });
+#endif
     connect(choices, &QActionGroup::triggered, this, [this](QAction* action) {
         fixedResolution_ = action->data().toSize();
         sendViewportSize();
@@ -155,7 +180,7 @@ void ExtendedDisplayWindow::createDisplayMenus() {
     received->setEnabled(false);
     connect(menu, &QMenu::aboutToShow, this, [this, received] {
         received->setText(image_.isNull() ? tr("Waiting for image") :
-                          tr("Received image %1 × %2").arg(image_.width()).arg(image_.height()));
+                          tr("Stream canvas %1 × %2").arg(canvas_.width()).arg(canvas_.height()));
     });
     auto* playback=bar->addMenu(tr("Video"));
     auto* profiles=new QActionGroup(playback);
