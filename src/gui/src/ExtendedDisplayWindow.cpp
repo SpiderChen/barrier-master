@@ -7,6 +7,9 @@
 void configureDisplaySpace(WId);
 bool displaySpaceVisible(WId);
 #endif
+#include <QActionGroup>
+#include <QMenuBar>
+#include <QMenu>
 #include <QBuffer>
 #include <QImageReader>
 #include <QInputMethodEvent>
@@ -72,6 +75,7 @@ ExtendedDisplayWindow::ExtendedDisplayWindow(const QString& path, QWidget* paren
     setFocusPolicy(Qt::StrongFocus);
     setMouseTracking(true);
     setWindowTitle(tr("Windows extended display"));
+    createResolutionMenu();
     resize(960,540);
     resizeTimer_.setSingleShot(true);
     connect(&resizeTimer_, &QTimer::timeout, this, &ExtendedDisplayWindow::sendViewportSize);
@@ -120,10 +124,40 @@ void ExtendedDisplayWindow::sendInput(QByteArray data) {
     }
     send(data);
 }
+void ExtendedDisplayWindow::createResolutionMenu() {
+    auto* bar = new QMenuBar(this);
+    auto* menu = bar->addMenu(tr("Resolution"));
+    auto* choices = new QActionGroup(menu);
+    const QSize sizes[] = {{}, {1280,720}, {1920,1080}, {1920,1200},
+                           {2560,1440}, {2560,1600}, {3840,2160}};
+    for (const QSize& size : sizes) {
+        const QString label = size.isEmpty() ? tr("Automatic (match window)") :
+                              tr("%1 × %2").arg(size.width()).arg(size.height());
+        auto* action = menu->addAction(label);
+        action->setData(size);
+        action->setCheckable(true);
+        choices->addAction(action);
+        action->setChecked(size.isEmpty());
+    }
+    connect(choices, &QActionGroup::triggered, this, [this](QAction* action) {
+        fixedResolution_ = action->data().toSize();
+        sendViewportSize();
+    });
+    menu->addSeparator();
+    auto* received = menu->addAction(QString());
+    received->setEnabled(false);
+    connect(menu, &QMenu::aboutToShow, this, [this, received] {
+        received->setText(image_.isNull() ? tr("Waiting for image") :
+                          tr("Received image %1 × %2").arg(image_.width()).arg(image_.height()));
+    });
+    // The Cocoa menu bar belongs to this viewer and takes no desktop space.
+    if (!bar->isNativeMenuBar()) bar->resize(bar->sizeHint());
+    bar->show();
+}
 void ExtendedDisplayWindow::sendViewportSize() {
     if (isMinimized() || size().isEmpty() || socket_.state() != QLocalSocket::ConnectedState) return;
-    QSize pixels = size() * devicePixelRatioF();
-    const QSize limit = width() >= height()
+    QSize pixels = fixedResolution_.isEmpty() ? size() * devicePixelRatioF() : fixedResolution_;
+    const QSize limit = pixels.width() >= pixels.height()
         ? QSize(display_wire::maxLongEdge, display_wire::maxShortEdge)
         : QSize(display_wire::maxShortEdge, display_wire::maxLongEdge);
     if (!display_wire::validSize(pixels.width(), pixels.height()))

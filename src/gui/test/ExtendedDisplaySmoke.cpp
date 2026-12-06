@@ -2,6 +2,7 @@
 #include "ExtendedDisplayWindow.h"
 #include "client/DisplayLocalSocket.h"
 #include "barrier/DisplayWire.h"
+#include <QActionGroup>
 #include <QApplication>
 #include <QBuffer>
 #include <QKeyEvent>
@@ -49,7 +50,15 @@ int main(int argc, char** argv) {
     main.close();
     if (!second->isVisible() || second->isFullScreen() || second->geometry()!=secondGeometry) return 9;
     uint32_t firstId = 0, secondId = 0;
-    bool firstClosed = false, secondUpdated = false;
+    const auto* firstChoices = viewer->findChild<QActionGroup*>();
+    const auto* secondChoices = second->findChild<QActionGroup*>();
+    if (!firstChoices || !secondChoices || !firstChoices->checkedAction() || !secondChoices->checkedAction()) return 12;
+    QAction* automatic = firstChoices->checkedAction();
+    QAction* fixed = nullptr;
+    for (auto* action : firstChoices->actions())
+        if (action->data().toSize()==QSize(2560,1440)) fixed=action;
+    if (!fixed) return 13;
+    bool firstClosed = false, secondUpdated = false, fixedRequested = false, backToAuto = false;
     bool previewed=false, refined=false, resized=false;
     QTimer timer;
     QObject::connect(&timer,&QTimer::timeout,[&]{
@@ -68,9 +77,21 @@ int main(int argc, char** argv) {
             if (m=="O") { opened=true; core.reply(id,"N"); }
             else if (m.size()==5 && m[0]=='S') {
                 QSize requested(display_wire::word(m.data()+1), display_wire::word(m.data()+3));
-                if (typed && requested != viewer->size()*viewer->devicePixelRatioF()) { app.exit(7); return; }
                 core.reply(id,"A");
-                if (typed && viewer->width()==500) { resized=true; viewer->close(); }
+                if (typed && !fixedRequested) {
+                    if (requested!=QSize(2560,1440) || !fixed->isChecked()) { app.exit(14); return; }
+                    fixedRequested=true;
+                    viewer->resize(500,350);
+                    QTimer::singleShot(600,viewer,[&] {
+                        if (!secondChoices->checkedAction()->data().toSize().isEmpty()) { app.exit(15); return; }
+                        backToAuto=true;
+                        automatic->trigger();
+                    });
+                } else if (fixedRequested) {
+                    if (!backToAuto || requested!=viewer->size()*viewer->devicePixelRatioF()) { app.exit(7); return; }
+                    resized=true;
+                    viewer->close();
+                }
             }
             else if (m=="P" && !previewed) { previewed=true; core.reply(id,preview); }
             else if (m=="P" && !refined) {
@@ -85,7 +106,7 @@ int main(int argc, char** argv) {
             else if (m=="P" && !rendered) {
                 auto pixels = viewer->grab().toImage();
                 if (pixels.pixelColor(pixels.width()/2,pixels.height()/2).red()<200 ||
-                    pixels.pixelColor(2,2).red()>25 ||
+                    pixels.pixelColor(2,pixels.height()-2).red()>25 ||
                     pixels.pixelColor(pixels.width()/4,pixels.height()/2).blue()<200) { app.exit(3); return; }
                 rendered=true;
                 QPointF center(200,150);
@@ -105,7 +126,7 @@ int main(int argc, char** argv) {
             }
             else if (m.size()==3 && m[0]=='t' && display_wire::word(&m[1])=='x') {
                 typed=true;
-                viewer->resize(500,350);
+                fixed->trigger();
             }
             else if (m=="C") {
                 std::printf("viewer open=%d rendered=%d click=%d release=%d text=%d close=1\n",

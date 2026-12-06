@@ -22,6 +22,7 @@ private:
     void send(const QByteArray&);
     void sendInput(QByteArray);
     void receive();
+    void createResolutionMenu();
     void sendViewportSize();
     void fail(const QString&);
     void pointer(QPoint, Qt::MouseButtons);
@@ -30,7 +31,7 @@ private:
     QRect viewport() const;
     QLocalSocket socket_;
     QTimer watchdog_, poll_, resizeTimer_;
-    QSize sentSize_;
+    QSize fixedResolution_, sentSize_;
     QByteArray incoming_;
     QImage image_;
     QString status_;
