@@ -146,7 +146,7 @@ MainWindow::MainWindow(QSettings& settings, AppConfig& appConfig) :
     connect(independent, &QCheckBox::toggled, this, [this](bool checked) {
         this->settings().setValue("viewerIndependentInput", checked);
     });
-    independent->setToolTip(tr("Direct clicks and typing to the selected Windows app. Turn off for apps that require the shared Windows cursor."));
+    independent->setToolTip(tr("Change input for all open displays and newly opened displays. Click a Windows app in the viewer to direct input to it."));
     formLayout_3->addRow(independent);
     formLayout_3->addRow(displayButton);
     connect(displayButton, &QPushButton::clicked, this, [this, independent, displayButton] {
@@ -155,6 +155,7 @@ MainWindow::MainWindow(QSettings& settings, AppConfig& appConfig) :
             return;
         }
         auto* window = new ExtendedDisplayWindow(displayDirectory_.filePath("viewer"), nullptr, independent->isChecked());
+        connect(independent, &QCheckBox::toggled, window, &ExtendedDisplayWindow::setIndependentInput);
         window->setWindowTitle(tr("Windows extended display %1").arg(++nextDisplayNumber_));
         displayWindows_.insert(window);
         displayButton->setEnabled(displayWindows_.size() < int(display_wire::maxDisplays));

@@ -12,6 +12,7 @@ class ExtendedDisplayWindow : public QWidget {
 public:
     ExtendedDisplayWindow(const QString& socketPath, QWidget* parent, bool independent = true);
     ~ExtendedDisplayWindow() override;
+    void setIndependentInput(bool);
 protected:
     void paintEvent(QPaintEvent*) override;
     void mouseMoveEvent(QMouseEvent*) override;
@@ -26,7 +27,6 @@ private:
     void sendInput(QByteArray);
     void receive();
     void createDisplayMenus();
-    void setIndependentInput(bool);
     bool receiveVideo(const QByteArray&);
     void sendViewportSize();
     void fail(const QString&);
@@ -47,6 +47,8 @@ private:
     MacDisplayVideo decoder_;
 #endif
     QImage image_;
+    QAction* systemInputAction_;
+    QAction* independentInputAction_;
     QString status_;
     bool independent_, supportsIndependent_ = false;
     bool ready_ = false;

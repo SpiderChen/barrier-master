@@ -5,6 +5,7 @@
 #include <QActionGroup>
 #include <QApplication>
 #include <QBuffer>
+#include <QCheckBox>
 #include <QFile>
 #include <QMenu>
 #include <QKeyEvent>
@@ -58,8 +59,11 @@ int main(int argc, char** argv) {
     preview += motion.toStdString();
     QWidget main;
     main.show();
-    auto* viewer = new ExtendedDisplayWindow(path,nullptr);
-    auto* second = new ExtendedDisplayWindow(path,nullptr);
+    QCheckBox independentControl(&main);
+    auto* viewer = new ExtendedDisplayWindow(path,nullptr,false);
+    auto* second = new ExtendedDisplayWindow(path,nullptr,false);
+    for (auto* window : {viewer,second})
+        QObject::connect(&independentControl,&QCheckBox::toggled,window,&ExtendedDisplayWindow::setIndependentInput);
     second->setGeometry(35,45,360,240);
     second->show();
     viewer->resize(400,300);
@@ -91,6 +95,10 @@ int main(int argc, char** argv) {
     for (auto* a : viewer->findChildren<QAction*>())
         if (a->text()=="Windows system pointer") systemInput=a;
     if (!systemInput) return 18;
+    QAction* secondSystem=nullptr;
+    for (auto* a : second->findChildren<QAction*>())
+        if (a->text()=="Windows system pointer") secondSystem=a;
+    if (!secondSystem || !systemInput->isChecked() || !secondSystem->isChecked()) return 27;
 #ifdef Q_OS_MAC
     bool secondVideoSent=false;
     auto videoPacket=[](int flags,const std::string& bytes) {
@@ -189,6 +197,8 @@ int main(int argc, char** argv) {
                     pixels.pixelColor(2,pixels.height()-2).red()>25 ||
                     pixels.pixelColor(pixels.width()/4,pixels.height()/2).blue()<200) { app.exit(3); return; }
                 rendered=true;
+                independentControl.setChecked(true);
+                if (systemInput->isChecked() || secondSystem->isChecked()) { app.exit(28); return; }
                 QPointF center(200,150);
                 QMouseEvent press(QEvent::MouseButtonPress,center,Qt::LeftButton,Qt::LeftButton,Qt::NoModifier);
                 QMouseEvent release(QEvent::MouseButtonRelease,center,Qt::LeftButton,Qt::NoButton,Qt::NoModifier);
@@ -206,6 +216,9 @@ int main(int argc, char** argv) {
             }
             else if (m.size()==3 && m[0]=='t' && display_wire::word(&m[1])=='x') {
                 systemInput->trigger();
+                if (!systemInput->isChecked() || secondSystem->isChecked()) { app.exit(29); return; }
+                independentControl.setChecked(false);
+                if (!secondSystem->isChecked()) { app.exit(30); return; }
                 usingSystem=true;
                 QMouseEvent click(QEvent::MouseButtonPress,QPointF(200,150),Qt::LeftButton,Qt::LeftButton,Qt::NoModifier);
                 QMouseEvent release(QEvent::MouseButtonRelease,QPointF(200,150),Qt::LeftButton,Qt::NoButton,Qt::NoModifier);

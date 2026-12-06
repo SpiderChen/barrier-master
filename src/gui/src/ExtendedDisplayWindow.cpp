@@ -199,27 +199,27 @@ void ExtendedDisplayWindow::createDisplayMenus() {
     });
     auto* input=bar->addMenu(tr("Input"));
     auto* routing=new QActionGroup(input);
-    auto* shared=input->addAction(tr("Windows system pointer"));
-    auto* independent=input->addAction(tr("Independent app input"));
-    for (auto* action : {shared,independent}) {
+    systemInputAction_=input->addAction(tr("Windows system pointer"));
+    independentInputAction_=input->addAction(tr("Independent app input"));
+    for (auto* action : {systemInputAction_,independentInputAction_}) {
         action->setCheckable(true);
         routing->addAction(action);
     }
-    independent->setChecked(independent_);
-    shared->setChecked(!independent_);
-    connect(routing,&QActionGroup::triggered,this,[this,independent](QAction* action) {
-        setIndependentInput(action==independent);
+    (independent_ ? independentInputAction_ : systemInputAction_)->setChecked(true);
+    connect(routing,&QActionGroup::triggered,this,[this](QAction* action) {
+        setIndependentInput(action==independentInputAction_);
     });
     // The Cocoa menu bar belongs to this viewer and takes no desktop space.
     if (!bar->isNativeMenuBar()) bar->resize(bar->sizeHint());
     bar->show();
 }
 void ExtendedDisplayWindow::setIndependentInput(bool independent) {
+    if (independent_==independent) return;
     send("R");
     moveTimer_.stop();
     buttons_=0;
     independent_=independent;
-    setFocus();
+    (independent_ ? independentInputAction_ : systemInputAction_)->setChecked(true);
 }
 bool ExtendedDisplayWindow::receiveVideo(const QByteArray& p) {
     if (p.size()<=6) return false;
