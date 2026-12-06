@@ -74,8 +74,11 @@ int main(int argc, char** argv) {
     if (!firstChoices || !secondChoices || !firstChoices->checkedAction() || !secondChoices->checkedAction()) return 12;
     QAction* automatic = firstChoices->checkedAction();
     QAction* fixed = nullptr;
-    for (auto* action : firstChoices->actions())
-        if (action->data().toSize()==QSize(2560,1440)) fixed=action;
+    for (auto* action : firstChoices->actions()) {
+        const QSize mode=action->data().toSize();
+        if (mode.width()>2560 || mode.height()>1440) return 22;
+        if (mode==QSize(2560,1440)) fixed=action;
+    }
     if (!fixed) return 13;
     QAction* systemInput=nullptr;
     for (auto* a : viewer->findChildren<QAction*>())
@@ -94,6 +97,7 @@ int main(int argc, char** argv) {
     bool usingSystem=false, systemClicked=false;
     bool firstClosed = false, secondUpdated = false, fixedRequested = false, backToAuto = false;
     bool previewed=false, refined=false, resized=false;
+    bool landscapeCapped=false;
     QTimer timer;
     QObject::connect(&timer,&QTimer::timeout,[&]{
         core.poll([&](uint32_t id, const std::string& m){
@@ -142,9 +146,16 @@ int main(int argc, char** argv) {
                         backToAuto=true;
                         automatic->trigger();
                     });
-                } else if (fixedRequested) {
+                } else if (fixedRequested && !resized) {
                     if (!backToAuto || requested!=viewer->size()*viewer->devicePixelRatioF()) { app.exit(7); return; }
                     resized=true;
+                    viewer->resize(3000,2000);
+                } else if (resized && !landscapeCapped) {
+                    if (requested!=QSize(2160,1440)) { app.exit(23); return; }
+                    landscapeCapped=true;
+                    viewer->resize(2000,3000);
+                } else if (landscapeCapped) {
+                    if (requested!=QSize(1440,2160)) { app.exit(24); return; }
                     viewer->close();
                 }
             }

@@ -21,6 +21,7 @@
 #include <mutex>
 #include <cwctype>
 #include <cstring>
+#include <limits>
 #include <set>
 #include <thread>
 #include <vector>
@@ -191,11 +192,12 @@ bool selectMonitorMode(const std::wstring& device, int wantedW, int wantedH) {
     current.dmSize = sizeof(current);
     if (!EnumDisplaySettingsW(device.c_str(), ENUM_CURRENT_SETTINGS, &current)) return false;
     DWORD w = current.dmPelsWidth, h = current.dmPelsHeight;
-    double best = modeDistance(w, h, wantedW, wantedH);
+    double best = display_wire::supportedResolution(w,h) ? modeDistance(w, h, wantedW, wantedH)
+                                                        : std::numeric_limits<double>::infinity();
     DEVMODEW mode{};
     mode.dmSize = sizeof(mode);
     for (DWORD i = 0; best > 0 && EnumDisplaySettingsW(device.c_str(), i, &mode); ++i) {
-        if (!display_wire::validSize(mode.dmPelsWidth, mode.dmPelsHeight) ||
+        if (!display_wire::supportedResolution(mode.dmPelsWidth, mode.dmPelsHeight) ||
             mode.dmDisplayOrientation != current.dmDisplayOrientation) continue;
         double score = modeDistance(mode.dmPelsWidth, mode.dmPelsHeight, wantedW, wantedH);
         if (score < best) {
@@ -636,6 +638,7 @@ std::string WindowsExtendedDisplay::request(const std::string& m) {
     if (m.size() == 5 && m[0] == 'S') {
         int w = display_wire::word(&m[1]), h = display_wire::word(&m[3]);
         if (display_wire::validSize(w,h)) {
+            display_wire::limitResolution(w,h);
             std::lock_guard<std::mutex> lock(s.captureMutex);
             s.requestedW = w;
             s.requestedH = h;

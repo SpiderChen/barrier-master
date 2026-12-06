@@ -136,7 +136,7 @@ void ExtendedDisplayWindow::createDisplayMenus() {
     auto* menu = bar->addMenu(tr("Resolution"));
     auto* choices = new QActionGroup(menu);
     const QSize sizes[] = {{}, {1280,720}, {1920,1080}, {1920,1200},
-                           {2560,1440}, {2560,1600}, {3840,2160}};
+                           {display_wire::maxLongEdge,display_wire::maxShortEdge}};
     for (const QSize& size : sizes) {
         const QString label = size.isEmpty() ? tr("Automatic (match window)") :
                               tr("%1 × %2").arg(size.width()).arg(size.height());
@@ -230,11 +230,7 @@ bool ExtendedDisplayWindow::receiveVideo(const QByteArray& p) {
 void ExtendedDisplayWindow::sendViewportSize() {
     if (isMinimized() || size().isEmpty() || socket_.state() != QLocalSocket::ConnectedState) return;
     QSize pixels = fixedResolution_.isEmpty() ? size() * devicePixelRatioF() : fixedResolution_;
-    const QSize limit = pixels.width() >= pixels.height()
-        ? QSize(display_wire::maxLongEdge, display_wire::maxShortEdge)
-        : QSize(display_wire::maxShortEdge, display_wire::maxLongEdge);
-    if (!display_wire::validSize(pixels.width(), pixels.height()))
-        pixels.scale(limit, Qt::KeepAspectRatio);
+    display_wire::limitResolution(pixels.rwidth(), pixels.rheight());
     if (pixels.isEmpty() || pixels == sentSize_) return;
     QByteArray data("S");
     appendWord(data, pixels.width());

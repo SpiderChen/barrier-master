@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #pragma once
+#include <algorithm>
 #include <string>
 #include <cstdint>
 
@@ -25,11 +26,26 @@ constexpr unsigned maxDisplays = 4;
 constexpr unsigned maxVideoAccessUnit = 2*1024*1024;
 constexpr int legacyWidth = 1280;
 constexpr int legacyHeight = 720;
-constexpr int maxLongEdge = 3840;
-constexpr int maxShortEdge = 2160;
+// Keep accepting frames already in flight from peers with the older 4K limit.
 inline bool validSize(unsigned w, unsigned h) {
-    return w && h && w <= maxLongEdge && h <= maxLongEdge &&
-           (w <= maxShortEdge || h <= maxShortEdge);
+    return w && h && w <= 3840 && h <= 3840 && (w <= 2160 || h <= 2160);
+}
+constexpr int maxLongEdge = 2560;
+constexpr int maxShortEdge = 1440;
+inline bool supportedResolution(unsigned w, unsigned h) {
+    return w && h && std::max<unsigned>(w,h) <= maxLongEdge && std::min<unsigned>(w,h) <= maxShortEdge;
+}
+inline void limitResolution(int& w, int& h) {
+    if (w <= 0 || h <= 0 || supportedResolution(w,h)) return;
+    const int maxW = w >= h ? maxLongEdge : maxShortEdge;
+    const int maxH = w >= h ? maxShortEdge : maxLongEdge;
+    if (int64_t(w) * maxH >= int64_t(h) * maxW) {
+        h = std::max<int>(1, int(int64_t(h) * maxW / w));
+        w = maxW;
+    } else {
+        w = std::max<int>(1, int(int64_t(w) * maxH / h));
+        h = maxH;
+    }
 }
 constexpr int bytes_per_second = 125000;
 constexpr unsigned max_update = 32768; // Receive limit for existing peers.
