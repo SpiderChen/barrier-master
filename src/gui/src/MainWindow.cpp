@@ -142,7 +142,10 @@ MainWindow::MainWindow(QSettings& settings, AppConfig& appConfig) :
 #ifdef Q_OS_MAC
     auto* displayButton = new QPushButton(tr("Open Windows extended display"),m_pGroupClient);
     auto* independent = new QCheckBox(tr("Control the extended display independently"), m_pGroupClient);
-    independent->setChecked(true);
+    independent->setChecked(settings.value("viewerIndependentInput", false).toBool());
+    connect(independent, &QCheckBox::toggled, this, [this](bool checked) {
+        this->settings().setValue("viewerIndependentInput", checked);
+    });
     independent->setToolTip(tr("Direct clicks and typing to the selected Windows app. Turn off for apps that require the shared Windows cursor."));
     formLayout_3->addRow(independent);
     formLayout_3->addRow(displayButton);

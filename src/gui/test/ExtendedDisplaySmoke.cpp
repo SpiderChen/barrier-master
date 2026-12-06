@@ -5,17 +5,36 @@
 #include <QActionGroup>
 #include <QApplication>
 #include <QBuffer>
+#include <QFile>
+#include <QMenu>
 #include <QKeyEvent>
 #include <QMouseEvent>
 #include <QTemporaryDir>
 #include <QTimer>
 #include <cstdio>
+#include <vector>
 
 // Exercise the exact GUI and local core transport against a deterministic
 // virtual-monitor frame. Runs on a macOS runner without accessibility access.
 int main(int argc, char** argv) {
     QApplication app(argc,argv);
     app.setQuitOnLastWindowClosed(false);
+#ifdef Q_OS_MAC
+    // Encoder output from two 64x64 solid RGB frames on Windows. The second
+    // access unit has no parameter sets and uses the existing decoder session.
+    MacDisplayVideo decoder;
+    std::vector<std::string> videoSamples;
+    for (const QString name : {QString("solid-idr.h264"),QString("solid-p.h264")}) {
+        QFile fixture(QStringLiteral(DISPLAY_FIXTURES)+"/"+name);
+        QImage decoded;
+        if (!fixture.open(QFile::ReadOnly) || !decoder.decode(fixture.readAll(),decoded) ||
+            decoded.size()!=QSize(64,64)) return 16;
+        fixture.seek(0);
+        videoSamples.push_back(fixture.readAll().toStdString());
+        const auto color=decoded.pixelColor(32,32);
+        if (name.contains("idr") ? color.red()<180 : color.green()<180) return 17;
+    }
+#endif
     QTemporaryDir directory("/tmp/barrier-smoke-XXXXXX");
     const auto path = directory.filePath("viewer");
     DisplayLocalSocket core;
@@ -58,6 +77,21 @@ int main(int argc, char** argv) {
     for (auto* action : firstChoices->actions())
         if (action->data().toSize()==QSize(2560,1440)) fixed=action;
     if (!fixed) return 13;
+    QAction* systemInput=nullptr;
+    for (auto* a : viewer->findChildren<QAction*>())
+        if (a->text()=="Windows system pointer") systemInput=a;
+    if (!systemInput) return 18;
+#ifdef Q_OS_MAC
+    bool secondVideoSent=false;
+    auto videoPacket=[](int flags,const std::string& bytes) {
+        std::string packet="H";
+        packet.push_back(char(flags));
+        display_wire::append(packet,128);
+        display_wire::append(packet,128);
+        return packet+bytes;
+    };
+#endif
+    bool usingSystem=false, systemClicked=false;
     bool firstClosed = false, secondUpdated = false, fixedRequested = false, backToAuto = false;
     bool previewed=false, refined=false, resized=false;
     QTimer timer;
@@ -65,9 +99,30 @@ int main(int argc, char** argv) {
         core.poll([&](uint32_t id, const std::string& m){
             if (m=="O" && !firstId) firstId=id;
             if (id!=firstId) {
-                if (m=="O") { secondId=id; core.reply(id,preview); }
+                if (m=="O") {
+                    secondId=id;
+#ifdef Q_OS_MAC
+                    const auto& first=videoSamples.front();
+                    core.reply(id,videoPacket(1,first.substr(0,20)));
+                    core.reply(id,videoPacket(2,first.substr(20)));
+#else
+                    core.reply(id,preview);
+#endif
+                }
                 if (m=="P") {
-                    if (second->grab().toImage().pixelColor(180,120).blue()<200) { app.exit(10); return; }
+                    const QImage image=second->grab().toImage();
+                    const auto color=image.pixelColor(image.width()/2,image.height()/2);
+#ifdef Q_OS_MAC
+                    if (!secondVideoSent) {
+                        if (color.red()<180) { app.exit(20); return; }
+                        core.reply(id,videoPacket(3,videoSamples.back()));
+                        secondVideoSent=true;
+                        return;
+                    }
+                    if (color.green()<180) { app.exit(21); return; }
+#else
+                    if (color.blue()<200) { app.exit(10); return; }
+#endif
                     if (firstClosed) { secondUpdated=true; second->close(); }
                     else core.reply(id,"N");
                 }
@@ -125,6 +180,18 @@ int main(int argc, char** argv) {
                 if (m[5]==0 && pressed) released=true;
             }
             else if (m.size()==3 && m[0]=='t' && display_wire::word(&m[1])=='x') {
+                systemInput->trigger();
+                usingSystem=true;
+                QMouseEvent click(QEvent::MouseButtonPress,QPointF(200,150),Qt::LeftButton,Qt::LeftButton,Qt::NoModifier);
+                QMouseEvent release(QEvent::MouseButtonRelease,QPointF(200,150),Qt::LeftButton,Qt::NoButton,Qt::NoModifier);
+                QApplication::sendEvent(viewer,&click);
+                QApplication::sendEvent(viewer,&release);
+                QKeyEvent key(QEvent::KeyPress,Qt::Key_Y,Qt::NoModifier,"y");
+                QApplication::sendEvent(viewer,&key);
+            }
+            else if (usingSystem && m.size()==6 && m[0]=='M' && m[5]==1) systemClicked=true;
+            else if (usingSystem && m.size()==3 && m[0]=='T' && display_wire::word(&m[1])=='y') {
+                if (!systemClicked) { app.exit(19); return; }
                 typed=true;
                 fixed->trigger();
             }

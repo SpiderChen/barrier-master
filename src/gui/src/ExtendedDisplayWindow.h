@@ -4,6 +4,9 @@
 #include <QWidget>
 #include <QImage>
 #include <QTimer>
+#ifdef Q_OS_MAC
+#include "MacDisplayVideo.h"
+#endif
 
 class ExtendedDisplayWindow : public QWidget {
 public:
@@ -22,7 +25,9 @@ private:
     void send(const QByteArray&);
     void sendInput(QByteArray);
     void receive();
-    void createResolutionMenu();
+    void createDisplayMenus();
+    void setIndependentInput(bool);
+    bool receiveVideo(const QByteArray&);
     void sendViewportSize();
     void fail(const QString&);
     void pointer(QPoint, Qt::MouseButtons);
@@ -30,9 +35,17 @@ private:
     void textInput(const QString&);
     QRect viewport() const;
     QLocalSocket socket_;
-    QTimer watchdog_, poll_, resizeTimer_;
+    QTimer watchdog_, poll_, resizeTimer_, moveTimer_;
+    QPoint pendingPointer_;
+    Qt::MouseButtons pendingButtons_;
     QSize fixedResolution_, sentSize_;
-    QByteArray incoming_;
+    QByteArray incoming_, videoBytes_;
+    QSize canvas_, partialCanvas_;
+    bool videoDisabled_=false;
+    int videoMbps_=8;
+#ifdef Q_OS_MAC
+    MacDisplayVideo decoder_;
+#endif
     QImage image_;
     QString status_;
     bool independent_, supportsIndependent_ = false;

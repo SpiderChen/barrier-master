@@ -17,6 +17,7 @@ bool displaySpaceVisible(WId);
 #include <QMouseEvent>
 #include <QPainter>
 #include <QWheelEvent>
+#include <QToolTip>
 #include <algorithm>
 
 namespace {
@@ -75,15 +76,20 @@ ExtendedDisplayWindow::ExtendedDisplayWindow(const QString& path, QWidget* paren
     setFocusPolicy(Qt::StrongFocus);
     setMouseTracking(true);
     setWindowTitle(tr("Windows extended display"));
-    createResolutionMenu();
+    createDisplayMenus();
     resize(960,540);
+    moveTimer_.setSingleShot(true);
+    moveTimer_.setTimerType(Qt::PreciseTimer);
+    connect(&moveTimer_, &QTimer::timeout, this, [this] {
+        if (isActiveWindow()) pointer(pendingPointer_,pendingButtons_);
+    });
     resizeTimer_.setSingleShot(true);
     connect(&resizeTimer_, &QTimer::timeout, this, &ExtendedDisplayWindow::sendViewportSize);
     watchdog_.setSingleShot(true);
     poll_.setSingleShot(true);
     connect(&watchdog_, &QTimer::timeout, this,[this]{fail(tr("The extended display timed out."));});
     connect(&poll_, &QTimer::timeout, this,[this]{send("P"); watchdog_.start(12000);});
-    connect(&socket_, &QLocalSocket::connected,this,[this]{send("O"); sendViewportSize();});
+    connect(&socket_, &QLocalSocket::connected,this,[this]{send("O"); sendViewportSize(); send("G"+QByteArray::number(videoMbps_));});
     connect(&socket_, &QLocalSocket::readyRead,this,[this]{receive();});
     connect(&socket_, &QLocalSocket::disconnected,this,[this]{
         if (ready_ || watchdog_.isActive()) fail(tr("Barrier disconnected from the Windows host."));
@@ -123,8 +129,9 @@ void ExtendedDisplayWindow::sendInput(QByteArray data) {
         data[0] = char(data.at(0) - 'A' + 'a');
     }
     send(data);
+    if (poll_.isActive() && poll_.remainingTime()>4) poll_.start(0);
 }
-void ExtendedDisplayWindow::createResolutionMenu() {
+void ExtendedDisplayWindow::createDisplayMenus() {
     auto* bar = new QMenuBar(this);
     auto* menu = bar->addMenu(tr("Resolution"));
     auto* choices = new QActionGroup(menu);
@@ -150,9 +157,75 @@ void ExtendedDisplayWindow::createResolutionMenu() {
         received->setText(image_.isNull() ? tr("Waiting for image") :
                           tr("Received image %1 × %2").arg(image_.width()).arg(image_.height()));
     });
+    auto* playback=bar->addMenu(tr("Video"));
+    auto* profiles=new QActionGroup(playback);
+    for (int rate : {1,8,20}) {
+        auto* action=playback->addAction(rate==1 ? tr("Data saver (1 Mbps)") :
+                        rate==8 ? tr("Smooth (8 Mbps)") : tr("High quality (20 Mbps)"));
+        action->setData(rate);
+        action->setCheckable(true);
+        profiles->addAction(action);
+        action->setChecked(rate==videoMbps_);
+    }
+    connect(profiles,&QActionGroup::triggered,this,[this](QAction* a) {
+        videoMbps_=a->data().toInt();
+        videoDisabled_=false;
+        send("G"+QByteArray::number(videoMbps_));
+    });
+    auto* input=bar->addMenu(tr("Input"));
+    auto* routing=new QActionGroup(input);
+    auto* shared=input->addAction(tr("Windows system pointer"));
+    auto* independent=input->addAction(tr("Independent app input"));
+    for (auto* action : {shared,independent}) {
+        action->setCheckable(true);
+        routing->addAction(action);
+    }
+    independent->setChecked(independent_);
+    shared->setChecked(!independent_);
+    connect(routing,&QActionGroup::triggered,this,[this,independent](QAction* action) {
+        setIndependentInput(action==independent);
+    });
     // The Cocoa menu bar belongs to this viewer and takes no desktop space.
     if (!bar->isNativeMenuBar()) bar->resize(bar->sizeHint());
     bar->show();
+}
+void ExtendedDisplayWindow::setIndependentInput(bool independent) {
+    send("R");
+    moveTimer_.stop();
+    buttons_=0;
+    independent_=independent;
+    setFocus();
+}
+bool ExtendedDisplayWindow::receiveVideo(const QByteArray& p) {
+    if (p.size()<=6) return false;
+    const int flags=static_cast<unsigned char>(p[1]);
+    const QSize canvas(display_wire::word(p.constData()+2),display_wire::word(p.constData()+4));
+    if ((flags&~3) || !display_wire::validSize(canvas.width(),canvas.height())) return false;
+    if (flags&1) {
+        videoBytes_.clear();
+        partialCanvas_=canvas;
+    }
+    if (partialCanvas_!=canvas || unsigned(videoBytes_.size()+p.size()-6)>display_wire::maxVideoAccessUnit)
+        return false;
+    videoBytes_.append(p.constData()+6,p.size()-6);
+    if (!(flags&2)) return true;
+    partialCanvas_=QSize();
+#ifdef Q_OS_MAC
+    if (!videoDisabled_) {
+        QImage decoded;
+        if (decoder_.decode(videoBytes_,decoded)) {
+            image_=std::move(decoded);
+            canvas_=canvas;
+            ready_=true;
+            update();
+        } else {
+            videoDisabled_=true;
+            send("J");
+        }
+    }
+#endif
+    videoBytes_.clear();
+    return true;
 }
 void ExtendedDisplayWindow::sendViewportSize() {
     if (isMinimized() || size().isEmpty() || socket_.state() != QLocalSocket::ConnectedState) return;
@@ -178,10 +251,21 @@ void ExtendedDisplayWindow::receive() {
         QByteArray p = incoming_.mid(4,size);
         incoming_.remove(0,4+size);
         if (p == "A") { supportsIndependent_ = true; continue; }
+        if (p=="I") {
+            QToolTip::showText(mapToGlobal(rect().center()),tr("For this target, choose Input → Windows system pointer."),this);
+            continue;
+        }
         watchdog_.stop();
         if (p[0]=='E') { fail(QString::fromUtf8(p.mid(1))); return; }
         const bool preview = p[0]=='V';
-        if ((preview && size >= 10) || (p[0]=='F' && size >= 14)) {
+        if (p[0]=='H') {
+            if (!receiveVideo(p)) { fail(tr("Invalid video fragment.")); return; }
+            if (!(p.at(1)&2)) {
+                // The local client already requested the next fragment.
+                watchdog_.start(12000);
+                continue;
+            }
+        } else if ((preview && size >= 10) || (p[0]=='F' && size >= 14)) {
             const char* d = p.constData();
             int w = display_wire::word(d+1), h = display_wire::word(d+3);
             QRect patch = preview ? QRect(0,0,w,h) : QRect(display_wire::word(d+5),display_wire::word(d+7),
@@ -198,9 +282,10 @@ void ExtendedDisplayWindow::receive() {
             auto region = reader.read();
             if (region.isNull()) { fail(tr("Cannot decode the display image.")); return; }
             if (image_.size() != QSize(w,h)) {
-                image_ = QImage(w,h,QImage::Format_RGB32);
-                image_.fill(Qt::black);
+                if (!image_.isNull() && canvas_==QSize(w,h)) image_=image_.scaled(w,h);
+                else { image_=QImage(w,h,QImage::Format_RGB32); image_.fill(Qt::black); }
             }
+            canvas_=QSize(w,h);
             QPainter painter(&image_);
             painter.drawImage(patch,region);
             ready_ = true;
@@ -212,11 +297,11 @@ void ExtendedDisplayWindow::receive() {
 #ifdef Q_OS_MAC
         if (QGuiApplication::platformName() == "cocoa") background |= !displaySpaceVisible(winId());
 #endif
-        poll_.start(background ? 800 : (p == "N" ? 12+idlePolls_*5 : p == "B" ? 12 : 1));
+        poll_.start(background ? 800 : (p == "N" ? 6+idlePolls_*4 : p == "B" ? 4 : 0));
     }
 }
 QRect ExtendedDisplayWindow::viewport() const {
-    QSize scaled = image_.size().scaled(size(),Qt::KeepAspectRatio);
+    QSize scaled = canvas_.scaled(size(),Qt::KeepAspectRatio);
     return QRect(QPoint((width()-scaled.width())/2,(height()-scaled.height())/2),scaled);
 }
 void ExtendedDisplayWindow::paintEvent(QPaintEvent*) {
@@ -244,11 +329,15 @@ void ExtendedDisplayWindow::pointer(QPoint pos, Qt::MouseButtons held) {
     sendInput(data);
 }
 void ExtendedDisplayWindow::mouseMoveEvent(QMouseEvent* e) {
-    if (isActiveWindow()) pointer(e->pos(),e->buttons());
+    if (!ready_ || !isActiveWindow()) return;
+    pendingPointer_=e->pos();
+    pendingButtons_=e->buttons();
+    if (!moveTimer_.isActive()) moveTimer_.start(6);
 }
-void ExtendedDisplayWindow::mousePressEvent(QMouseEvent* e) { pointer(e->pos(),e->buttons()); }
-void ExtendedDisplayWindow::mouseReleaseEvent(QMouseEvent* e) { pointer(e->pos(),e->buttons()); }
+void ExtendedDisplayWindow::mousePressEvent(QMouseEvent* e) { moveTimer_.stop(); pointer(e->pos(),e->buttons()); }
+void ExtendedDisplayWindow::mouseReleaseEvent(QMouseEvent* e) { moveTimer_.stop(); pointer(e->pos(),e->buttons()); }
 void ExtendedDisplayWindow::wheelEvent(QWheelEvent* e) {
+    moveTimer_.stop();
     if (!ready_ || !isActiveWindow() || !viewport().contains(e->pos())) return;
     pointer(e->pos(),e->buttons());
     QPoint delta = e->angleDelta();
@@ -256,6 +345,7 @@ void ExtendedDisplayWindow::wheelEvent(QWheelEvent* e) {
     QByteArray data("W"); appendWord(data,delta.x()); appendWord(data,delta.y()); sendInput(data);
 }
 void ExtendedDisplayWindow::focusOutEvent(QFocusEvent* e) {
+    moveTimer_.stop();
     if (ready_) send("R");
     buttons_ = 0;
     QWidget::focusOutEvent(e);

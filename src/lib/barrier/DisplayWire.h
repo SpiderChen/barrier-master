@@ -21,6 +21,8 @@ inline void append(std::string& out, unsigned value) {
 constexpr uintptr_t windowsInputTag = 0x42584450;
 // Clients that never send a preferred size expect the original 720p limit.
 constexpr unsigned maxDisplays = 4;
+// H carries start/end flags, canvas dimensions and a fragment of one Annex B access unit.
+constexpr unsigned maxVideoAccessUnit = 2*1024*1024;
 constexpr int legacyWidth = 1280;
 constexpr int legacyHeight = 720;
 constexpr int maxLongEdge = 3840;

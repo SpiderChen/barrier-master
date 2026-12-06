@@ -225,7 +225,7 @@ Client::handshakeComplete()
     if (const char* path = std::getenv("BARRIER_DISPLAY_SOCKET")) {
         displaySocket_.reset(new DisplayLocalSocket());
         if (displaySocket_->listenAt(path)) {
-            displayTimer_ = m_events->newTimer(0.01, nullptr);
+            displayTimer_ = m_events->newTimer(0.004, nullptr);
             m_events->adoptHandler(Event::kTimer, displayTimer_,
                 new TMethodEventJob<Client>(this, &Client::pollDisplay));
         } else displaySocket_.reset();
@@ -856,7 +856,13 @@ void Client::extendedDisplayReply(UInt32 windowId, const std::string& data)
 #ifndef _WIN32
     if (displaySocket_ && m_serverProtocolMinor >= 8 && displayWindowIds_.count(windowId)) {
         if (data == "L") supportsMultipleDisplays_ = true;
-        else displaySocket_->reply(windowId,data);
+        else {
+            displaySocket_->reply(windowId,data);
+            if (data.size()>6 && data[0]=='H' && !(data[1]&2)) {
+                const std::string poll="P";
+                ProtocolUtil::writef(m_stream,kMsgDExtendedDisplay,windowId,&poll);
+            }
+        }
     }
 #endif
 }

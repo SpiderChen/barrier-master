@@ -34,14 +34,14 @@ bool DisplayWindowInput::Target::valid() const {
 bool DisplayWindowInput::onDisplay(Target t, const RECT& monitor) {
     if (!t.valid() || !IsWindowVisible(t.window) || !IsWindowEnabled(t.window)) return false;
     HWND root = GetAncestor(t.window, GA_ROOT);
-    HMONITOR display = MonitorFromRect(&monitor, MONITOR_DEFAULTTONULL);
-    return display && root && root != GetDesktopWindow() && root != GetShellWindow() &&
-           !IsIconic(root) && MonitorFromWindow(root, MONITOR_DEFAULTTONULL) == display;
+    RECT rect{}, overlap{};
+    return root && root != GetDesktopWindow() && root != GetShellWindow() &&
+           !IsIconic(root) && GetWindowRect(t.window,&rect) && IntersectRect(&overlap,&rect,&monitor);
 }
 DisplayWindowInput::Target DisplayWindowInput::hitTest(POINT point, const RECT& monitor) {
     Target t;
     if (!PtInRect(&monitor, point)) return t;
-    t.window = WindowFromPoint(point);
+    t.window = WindowFromPhysicalPoint(point);
     if (!t.window) return {};
     // Descend into ordinary child controls without activating the application.
     for (;;) {

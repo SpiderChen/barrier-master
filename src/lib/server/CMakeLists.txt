@@ -30,7 +30,7 @@ if (UNIX)
 endif()
 
 if (WIN32)
-    target_link_libraries(server setupapi gdiplus ole32 d3d11 dxgi)
+    target_link_libraries(server setupapi gdiplus ole32 d3d11 dxgi mfplat mfuuid wmcodecdspuuid strmiids)
     add_executable(display_window_input_smoke EXCLUDE_FROM_ALL
         ../../test/display/DisplayWindowInputSmoke.cpp DisplayWindowInput.cpp)
     target_include_directories(display_window_input_smoke PRIVATE ..)

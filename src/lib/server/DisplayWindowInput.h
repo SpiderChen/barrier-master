@@ -11,6 +11,8 @@ class DisplayWindowInput {
 public:
     void dispatch(const std::string&, const RECT& monitor);
     void release();
+    bool hasTypingTarget() const { return typing_.valid(); }
+    bool hasPressedButtons() const { return held_ != 0; }
 private:
     struct Target {
         HWND window = nullptr;

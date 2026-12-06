@@ -6,6 +6,8 @@
 #include "server/WindowsExtendedDisplay.h"
 #include "server/DisplayWindowInput.h"
 #include "server/DisplayCapture.h"
+#include "server/DisplayVideoEncoder.h"
+#include <map>
 #include "barrier/DisplayWire.h"
 #include <windows.h>
 #include <setupapi.h>
@@ -106,18 +108,39 @@ bool lookupMonitor(int slot, RECT& bounds, std::wstring& device) {
 // All leased monitors share a single burst allowance and sustained image budget.
 class ImageBudget {
 public:
-    bool consume(size_t bytes) {
+    void setVideoRate(int slot,unsigned rate) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        if (rate) rates_[slot]=rate;
+        else { rates_.erase(slot); active_.erase(slot); }
+        rate_=display_wire::bytes_per_second;
+        for (const auto& entry : rates_) rate_=std::max(rate_,entry.second/8);
+    }
+    unsigned share(int slot,unsigned requested) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const auto now=Clock::now();
+        active_[slot]=now;
+        size_t count=0;
+        for (const auto& entry : rates_)
+            if (now-active_[entry.first]<std::chrono::milliseconds(300)) ++count;
+        return std::min(requested,unsigned(8*rate_/std::max<size_t>(1,count)));
+    }
+    size_t withdraw(size_t wanted,size_t minimum) {
         std::lock_guard<std::mutex> lock(mutex_);
         const auto now = Clock::now();
         credit_ = std::min<double>(display_wire::imageBurstBytes, credit_ +
-            std::chrono::duration<double>(now - updated_).count() * display_wire::bytes_per_second);
+            std::chrono::duration<double>(now - updated_).count() * rate_);
         updated_ = now;
-        if (bytes > credit_) return false;
-        credit_ -= bytes;
-        return true;
+        const size_t bytes=std::min(wanted,static_cast<size_t>(credit_));
+        if (bytes<minimum) return 0;
+        credit_-=bytes;
+        return bytes;
     }
+    bool consume(size_t bytes) { return withdraw(bytes,bytes)==bytes; }
 private:
     std::mutex mutex_;
+    std::map<int,unsigned> rates_;
+    std::map<int,Clock::time_point> active_;
+    unsigned rate_=display_wire::bytes_per_second;
     double credit_ = display_wire::imageBurstBytes;
     Clock::time_point updated_ = Clock::now();
 };
@@ -216,7 +239,17 @@ struct WindowsExtendedDisplay::Impl {
     std::mutex captureMutex;
     std::condition_variable captureWake;
     bool captureRequested = false;
-    std::string completed;
+    std::string completed, wireFrame;
+    size_t wireOffset=0;
+    std::atomic<unsigned> requestedRate{0};
+    unsigned currentRate=0;
+    std::unique_ptr<DisplayVideoEncoder> video;
+    std::vector<unsigned char> lastVideoPixels;
+    Clock::time_point lastVideoChange{};
+    bool videoFailed=false;
+    unsigned videoWarmup=0;
+    int motionEdge=0;
+    Clock::time_point nextUpscale{};
     Clock::time_point opened, nextFrame{}, refreshLayout{};
     RECT bounds{};
     std::wstring device;
@@ -227,6 +260,8 @@ struct WindowsExtendedDisplay::Impl {
     Clock::time_point lastModeRequest{}, settleUntil{};
     DisplayCapture surface;
     DisplayWindowInput directed;
+    HWND clickedRoot=nullptr;
+    DWORD clickedProcess=0;
     unsigned buttons = 0;
     std::set<unsigned> keys;
     int width = 0, height = 0, scanRow = 0;
@@ -246,6 +281,8 @@ struct WindowsExtendedDisplay::Impl {
         buttons = mask;
     }
     void release() {
+        clickedRoot=nullptr;
+        clickedProcess=0;
         directed.release();
         setButtons(0);
         for (auto key : keys) keyEvent(key, false);
@@ -261,6 +298,7 @@ struct WindowsExtendedDisplay::Impl {
         if (captureWorker.joinable()) captureWorker.join();
         if (heartbeat.joinable()) heartbeat.join();
         if (slot >= 0) {
+            imageBudget.setVideoRate(slot,0);
             driverCommand(driver, removeMonitor, slot);
             std::lock_guard<std::mutex> lock(leasesMutex);
             leasedSlots.erase(slot);
@@ -271,6 +309,7 @@ struct WindowsExtendedDisplay::Impl {
     std::string pollFrame();
     void captureLoop();
     std::string frame();
+    std::string videoFrame(unsigned char*);
     std::string preview(unsigned char* pixels);
     std::string encode(unsigned char* pixels);
 };
@@ -346,34 +385,117 @@ void WindowsExtendedDisplay::Impl::captureLoop() {
         completed = std::move(packet);
         captureRequested = false;
     }
+    // Destroy Media Foundation and its COM apartment on the capture thread.
+    video.reset();
 }
 std::string WindowsExtendedDisplay::Impl::pollFrame() {
     std::lock_guard<std::mutex> lock(captureMutex);
-    if (captureRequested) return "B";
-    std::string result = "B";
-    if (!completed.empty()) result.swap(completed);
-    completed.clear();
-    captureRequested = true;
-    captureWake.notify_one();
+    if (wireFrame.empty() && !completed.empty() && completed[0]=='H') {
+        wireFrame.swap(completed);
+        wireOffset=5;
+    }
+    std::string result="B";
+    if (!wireFrame.empty()) {
+        const size_t wanted=std::min<size_t>(display_wire::imageBurstBytes,wireFrame.size()-wireOffset+6);
+        const size_t granted=imageBudget.withdraw(wanted,std::min<size_t>(wanted,1200));
+        if (!granted) return "B";
+        const size_t count=granted-6;
+        const bool last=wireOffset+count==wireFrame.size();
+        result="H";
+        result.push_back(char((wireOffset==5 ? 1 : 0) | (last ? 2 : 0)));
+        result.append(wireFrame,1,4);
+        result.append(wireFrame,wireOffset,count);
+        wireOffset+=count;
+        if (last) wireFrame.clear();
+    } else if (!completed.empty()) {
+        result.swap(completed);
+        completed.clear();
+    }
+    if (!captureRequested && completed.empty()) {
+        captureRequested = true;
+        captureWake.notify_one();
+    }
     return result;
 }
 std::string WindowsExtendedDisplay::Impl::frame() {
     const auto now = Clock::now();
     if (now < nextFrame) return adaptive ? "B" : "N";
-    nextFrame = now + std::chrono::milliseconds(adaptive ? 32 : 65);
+    const unsigned rate=requestedRate.load();
+    if (rate!=currentRate) {
+        currentRate=rate;
+        motionEdge=0;
+        video.reset();
+        lastVideoPixels.clear();
+        videoFailed=false;
+        std::fill(initialized.begin(),initialized.end(),false);
+    }
+    nextFrame = now + std::chrono::milliseconds(currentRate && !videoFailed ? 16 : adaptive ? 32 : 65);
     const int sw = bounds.right - bounds.left, sh = bounds.bottom - bounds.top;
     double scale = std::min(1., std::min(double(streamW)/sw, double(streamH)/sh));
     int w = std::max(1, int(sw*scale)), h = std::max(1, int(sh*scale));
     if (w != width || h != height) {
         width = w; height = h; scanRow = 0;
         sample.clear();
+        video.reset();
+        motionEdge=0;
+        lastVideoPixels.clear();
         previous.assign(w*h*4, 0);
         initialized.assign(h, false);
     }
     auto* pixels = surface.read(device, sw, sh, width, height);
     if (!pixels) return "N";
+    if (currentRate && !videoFailed) {
+        auto packet=videoFrame(pixels);
+        if (!packet.empty()) return packet;
+        if (!videoFailed) return encode(pixels);
+    }
     std::string result = adaptive ? preview(pixels) : std::string();
     return result.empty() ? encode(pixels) : result;
+}
+std::string WindowsExtendedDisplay::Impl::videoFrame(unsigned char* pixels) {
+    const auto now=Clock::now();
+    const size_t bytes=size_t(width)*height*4;
+    const bool changed=lastVideoPixels.size()!=bytes || std::memcmp(lastVideoPixels.data(),pixels,bytes)!=0;
+    if (changed) {
+        lastVideoPixels.assign(pixels,pixels+bytes);
+        lastVideoChange=now;
+    } else if (!videoWarmup) {
+        // Once the picture settles restore full-resolution text using the
+        // existing region encoder, without streaming repeated video frames.
+        return now-lastVideoChange<std::chrono::milliseconds(100) ? "N" : std::string();
+    }
+    const unsigned bitrate=imageBudget.share(slot,currentRate);
+    const int limit=bitrate<=1500000 ? 800 : bitrate<=8000000 ? 1280 : 1920;
+    motionEdge=motionEdge ? std::min(motionEdge,limit) : limit;
+    if (!video) video.reset(new DisplayVideoEncoder);
+    std::string data;
+    // No discarded access unit may be referenced by a later P frame.
+    // Restart at a lower size if a busy frame would stall input feedback.
+    for (;;) {
+        const double scale=std::min(1.,double(motionEdge)/std::max(width,height));
+        const int w=std::max(16,int(width*scale)/2*2), h=std::max(16,int(height*scale)/2*2);
+        if (!video->encode(pixels,width,height,w,h,bitrate,data)) {
+            videoFailed=true;
+            return {};
+        }
+        if (data.size()<=bitrate/8/14 || motionEdge<=256) break;
+        video->restart();
+        motionEdge=std::max(256,motionEdge*2/3);
+        nextUpscale=now+std::chrono::seconds(3);
+    }
+    if (!data.empty() && motionEdge<limit && data.size()<bitrate/8/120 && now>nextUpscale) {
+        motionEdge=std::min(limit,motionEdge*3/2);
+        nextUpscale=now+std::chrono::seconds(3);
+    }
+    if (data.empty()) { videoWarmup=1; return "B"; }
+    videoWarmup=0;
+    std::fill(initialized.begin(),initialized.end(),false);
+    scanRow=0;
+    std::string result="H";
+    display_wire::append(result,width);
+    display_wire::append(result,height);
+    result+=data;
+    return result;
 }
 namespace {
 std::string jpeg(unsigned char* pixels, int w, int h, int stride, ULONG quality) {
@@ -505,6 +627,12 @@ bool WindowsExtendedDisplay::draggingAtViewerEdge(int x, int y, int zone) const 
 }
 std::string WindowsExtendedDisplay::request(const std::string& m) {
     auto& s = *impl_;
+    if (m=="G1" || m=="G8" || m=="G20" || m=="J") {
+        const unsigned rate=m=="J" ? 0 : m=="G1" ? 1000000 : m=="G8" ? 8000000 : 20000000;
+        imageBudget.setVideoRate(s.slot,rate);
+        s.requestedRate=rate;
+        return {};
+    }
     if (m.size() == 5 && m[0] == 'S') {
         int w = display_wire::word(&m[1]), h = display_wire::word(&m[3]);
         if (display_wire::validSize(w,h)) {
@@ -522,7 +650,9 @@ std::string WindowsExtendedDisplay::request(const std::string& m) {
     std::wstring device;
     if (!lookupMonitor(s.slot, bounds, device)) return {};
     if (m[0] == 'm' || m[0] == 'k' || m[0] == 't' || m[0] == 'w') {
+        const bool press=m.size()==6 && m[0]=='m' && m[5] && !s.directed.hasPressedButtons();
         s.directed.dispatch(m, bounds);
+        if (press && s.requestedRate && !s.directed.hasTypingTarget()) return "I";
         return {};
     }
     if (m[0] == 'M' && m.size() == 6) {
@@ -540,7 +670,13 @@ std::string WindowsExtendedDisplay::request(const std::string& m) {
             move.mi.dy = ((y - GetSystemMetrics(SM_YVIRTUALSCREEN)) * 65536LL + 32768) / vh;
             if (SendInput(1,&move,sizeof(move)) != 1) return {};
         }
-        s.setButtons(static_cast<unsigned char>(m[5]) & 7);
+        const unsigned mask=static_cast<unsigned char>(m[5]) & 7;
+        if (mask & ~s.buttons) {
+            s.clickedRoot=GetAncestor(WindowFromPhysicalPoint(POINT{x,y}),GA_ROOT);
+            s.clickedProcess=0;
+            if (s.clickedRoot) GetWindowThreadProcessId(s.clickedRoot,&s.clickedProcess);
+        }
+        s.setButtons(mask);
         return {};
     }
     POINT cursor{};
@@ -555,6 +691,13 @@ std::string WindowsExtendedDisplay::request(const std::string& m) {
     display.cbSize = sizeof(display);
     bool focused = foreground && GetMonitorInfoW(MonitorFromWindow(foreground, MONITOR_DEFAULTTONULL),
         &display) && device == display.szDevice;
+    if (!focused && foreground && foreground==s.clickedRoot) {
+        DWORD process=0;
+        RECT window{}, overlap{};
+        GetWindowThreadProcessId(foreground,&process);
+        focused=process==s.clickedProcess && GetWindowRect(foreground,&window) &&
+                IntersectRect(&overlap,&window,&bounds);
+    }
     if (m[0] == 'K' && m.size() == 3) {
         unsigned key = static_cast<unsigned char>(m[1]);
         bool down = m[2] != 0;
