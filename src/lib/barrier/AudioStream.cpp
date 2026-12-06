@@ -15,6 +15,7 @@
 #include "common/common.h"
 
 #include <algorithm>
+#include "barrier/AudioPacketizer.h"
 #include <atomic>
 #include <cmath>
 #include <cstring>
@@ -30,12 +31,8 @@ struct AudioQualityProfile {
 
 static const UInt16 kSharedAudioBitsPerSample = 16;
 static const size_t kSharedAudioPacketsPerSecond = 50;
-static const size_t kSharedAudioMaxPendingPackets = 5;
-static const double kSharedAudioMaxSendLeadSeconds = 0.12;
-static const double kSharedAudioActivePollSeconds = 0.010;
 static const double kSharedAudioDeviceRetrySeconds = 1.0;
 static const double kSharedAudioPlaybackQueueStallSeconds = 0.50;
-static const UInt32 kSharedAudioDropLogInterval = 50;
 
 static const AudioQualityProfile kAudioQualityProfiles[] = {
     { "low", 16000, 1 },
@@ -497,34 +494,9 @@ private:
         }
 
         std::vector<UInt8> output;
-        std::vector<UInt8> pendingOutput;
-        std::vector<UInt8> silencePacket(packetBytes, 0);
+        AudioPacketizer packets(packetBytes, ARCH->time());
         double nextOutputFrame = 0.0;
         UINT32 packetFrames = 0;
-        UInt32 droppedPackets = 0;
-        double nextSendTime = ARCH->time();
-        const double packetSeconds =
-            1.0 / static_cast<double>(kSharedAudioPacketsPerSecond);
-
-        auto sendRealtimeChunk = [&](const UInt8* data, size_t dataSize) {
-            double now = ARCH->time();
-            while (nextSendTime > now && !m_stop) {
-                const double sleepSeconds =
-                    (std::min)(kSharedAudioActivePollSeconds, nextSendTime - now);
-                if (sleepSeconds > 0.0) {
-                    ARCH->sleep(sleepSeconds);
-                }
-                now = ARCH->time();
-            }
-            if (m_stop) {
-                return;
-            }
-            m_callback(AudioChunk::data(data, dataSize), m_context);
-            if (nextSendTime < now) {
-                nextSendTime = now;
-            }
-            nextSendTime += packetSeconds;
-        };
 
         m_callback(AudioChunk::start(outputFormat), m_context);
 
@@ -533,28 +505,6 @@ private:
             if (FAILED(hr)) {
                 LOG((CLOG_ERR "server audio sharing restarting capture: GetNextPacketSize failed 0x%08x", hr));
                 return;
-            }
-
-            if (packetFrames == 0) {
-                const double now = ARCH->time();
-                if (!pendingOutput.empty()) {
-                    if (pendingOutput.size() < packetBytes) {
-                        pendingOutput.resize(packetBytes, 0);
-                    }
-                    sendRealtimeChunk(&pendingOutput[0], packetBytes);
-                    pendingOutput.clear();
-                }
-                else if (now >= nextSendTime) {
-                    sendRealtimeChunk(&silencePacket[0], silencePacket.size());
-                }
-
-                const double sleepSeconds =
-                    (std::min)(kSharedAudioActivePollSeconds,
-                               (std::max)(0.0, nextSendTime - ARCH->time()));
-                if (sleepSeconds > 0.0) {
-                    ARCH->sleep(sleepSeconds);
-                }
-                continue;
             }
 
             while (packetFrames != 0 && !m_stop) {
@@ -577,40 +527,7 @@ private:
                     return;
                 }
 
-                if (!output.empty()) {
-                    pendingOutput.insert(pendingOutput.end(), output.begin(), output.end());
-                    const size_t maxPendingBytes = packetBytes * kSharedAudioMaxPendingPackets;
-                    if (pendingOutput.size() > maxPendingBytes) {
-                        const size_t extraBytes = pendingOutput.size() - maxPendingBytes;
-                        const size_t dropBytes =
-                            (extraBytes / packetBytes) * packetBytes;
-                        if (dropBytes > 0) {
-                            pendingOutput.erase(pendingOutput.begin(),
-                                                pendingOutput.begin() + dropBytes);
-                            nextSendTime = ARCH->time();
-                            ++droppedPackets;
-                            if ((droppedPackets % kSharedAudioDropLogInterval) == 1) {
-                                LOG((CLOG_NOTE "server audio sharing dropped buffered audio to stay realtime"));
-                            }
-                        }
-                    }
-                    while (pendingOutput.size() >= packetBytes && !m_stop) {
-                        const double now = ARCH->time();
-                        if (nextSendTime > now + kSharedAudioMaxSendLeadSeconds) {
-                            pendingOutput.erase(pendingOutput.begin(),
-                                                pendingOutput.begin() + packetBytes);
-                            ++droppedPackets;
-                            if ((droppedPackets % kSharedAudioDropLogInterval) == 1) {
-                                LOG((CLOG_NOTE "server audio sharing dropped stale queued audio"));
-                            }
-                            continue;
-                        }
-
-                        sendRealtimeChunk(&pendingOutput[0], packetBytes);
-                        pendingOutput.erase(pendingOutput.begin(),
-                                            pendingOutput.begin() + packetBytes);
-                    }
-                }
+                packets.append(output.data(), output.size(), ARCH->time());
 
                 hr = captureClient->GetNextPacketSize(&packetFrames);
                 if (FAILED(hr)) {
@@ -618,6 +535,10 @@ private:
                     return;
                 }
             }
+            packets.sendDue(ARCH->time(), [this](const unsigned char* data, size_t size) {
+                m_callback(AudioChunk::data(data,size),m_context);
+            });
+            ARCH->sleep(packets.pollDelay(ARCH->time()));
         }
     }
 
