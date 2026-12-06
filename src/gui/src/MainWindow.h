@@ -39,7 +39,7 @@
 
 #include <QMutex>
 #ifdef Q_OS_MAC
-#include <QPointer>
+#include <QSet>
 #include <QTemporaryDir>
 class ExtendedDisplayWindow;
 #endif
@@ -178,7 +178,8 @@ public slots:
     private:
 #ifdef Q_OS_MAC
         QTemporaryDir displayDirectory_{"/tmp/barrier-display-XXXXXX"};
-        QPointer<ExtendedDisplayWindow> displayWindow_;
+        QSet<ExtendedDisplayWindow*> displayWindows_;
+        unsigned nextDisplayNumber_ = 0;
 #endif
         QSettings& m_Settings;
         AppConfig* m_AppConfig;

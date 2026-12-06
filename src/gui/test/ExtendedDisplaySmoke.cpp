@@ -36,27 +36,48 @@ int main(int argc, char** argv) {
     motionBuffer.open(QIODevice::WriteOnly);
     if (!patch.save(&motionBuffer,"JPEG")) return 2;
     preview += motion.toStdString();
+    QWidget main;
+    main.show();
     auto* viewer = new ExtendedDisplayWindow(path,nullptr);
+    auto* second = new ExtendedDisplayWindow(path,nullptr);
+    second->setGeometry(35,45,360,240);
+    second->show();
     viewer->resize(400,300);
     viewer->show();
     bool opened=false, rendered=false, pressed=false, released=false, typed=false;
+    const QRect secondGeometry = second->geometry();
+    main.close();
+    if (!second->isVisible() || second->isFullScreen() || second->geometry()!=secondGeometry) return 9;
+    uint32_t firstId = 0, secondId = 0;
+    bool firstClosed = false, secondUpdated = false;
     bool previewed=false, refined=false, resized=false;
     QTimer timer;
     QObject::connect(&timer,&QTimer::timeout,[&]{
-        core.poll([&](const std::string& m){
-            if (m=="O") { opened=true; core.reply("N"); }
+        core.poll([&](uint32_t id, const std::string& m){
+            if (m=="O" && !firstId) firstId=id;
+            if (id!=firstId) {
+                if (m=="O") { secondId=id; core.reply(id,preview); }
+                if (m=="P") {
+                    if (second->grab().toImage().pixelColor(180,120).blue()<200) { app.exit(10); return; }
+                    if (firstClosed) { secondUpdated=true; second->close(); }
+                    else core.reply(id,"N");
+                }
+                if (m=="C") app.exit(secondUpdated && opened && rendered && pressed && released && typed && resized ? 0 : 11);
+                return;
+            }
+            if (m=="O") { opened=true; core.reply(id,"N"); }
             else if (m.size()==5 && m[0]=='S') {
                 QSize requested(display_wire::word(m.data()+1), display_wire::word(m.data()+3));
                 if (typed && requested != viewer->size()*viewer->devicePixelRatioF()) { app.exit(7); return; }
-                core.reply("A");
+                core.reply(id,"A");
                 if (typed && viewer->width()==500) { resized=true; viewer->close(); }
             }
-            else if (m=="P" && !previewed) { previewed=true; core.reply(preview); }
+            else if (m=="P" && !previewed) { previewed=true; core.reply(id,preview); }
             else if (m=="P" && !refined) {
                 auto pixels = viewer->grab().toImage();
                 if (pixels.pixelColor(pixels.width()/2,pixels.height()/2).blue()>200) {
                     refined=true;
-                    core.reply(frame);
+                    core.reply(id,frame);
                     return;
                 }
                 app.exit(8);
@@ -74,7 +95,7 @@ int main(int argc, char** argv) {
                 QApplication::sendEvent(viewer,&release);
                 QKeyEvent key(QEvent::KeyPress,Qt::Key_X,Qt::NoModifier,"x");
                 QApplication::sendEvent(viewer,&key);
-                core.reply("N");
+                core.reply(id,"N");
             }
             else if (m.size()==6 && m[0]=='m') {
                 if (std::abs(int(display_wire::word(&m[1]))-32768)>400 ||
@@ -89,7 +110,8 @@ int main(int argc, char** argv) {
             else if (m=="C") {
                 std::printf("viewer open=%d rendered=%d click=%d release=%d text=%d close=1\n",
                             opened,rendered,pressed,released,typed);
-                app.exit(opened && rendered && pressed && released && typed && resized ? 0 : 5);
+                firstClosed=true;
+                if (!secondId || !second->isVisible() || second->geometry()!=secondGeometry) app.exit(5);
             }
         });
     });

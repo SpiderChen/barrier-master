@@ -17,6 +17,8 @@
  */
 
 #include "server/Server.h"
+#include "barrier/DisplayWire.h"
+#include <algorithm>
 
 #include "server/ClientProxy.h"
 #include "server/ClientProxyUnknown.h"
@@ -388,33 +390,36 @@ Server::setConfig(const Config& config)
 	return true;
 }
 
-std::string Server::extendedDisplayRequest(BaseClientProxy* client, const std::string& request)
+std::string Server::extendedDisplayRequest(BaseClientProxy* client, UInt32 id, const std::string& request)
 {
 #ifdef _WIN32
     if (!m_args.allowExtendedDisplay || !m_args.m_enableCrypto || !m_args.check_client_certificates ||
         m_clientSet.count(client) == 0)
         return "EEnable extended displays, SSL and client certificate verification in Windows Barrier settings.";
+    if (displayOwner_ && client != displayOwner_)
+        return request == "O" ? "EThe extended displays are in use by another client." : "";
     if (request == "O") {
-        if (displayOwner_) return "EAn extended display is already open.";
+        if (displays_.count(id)) return "N";
+        if (displays_.size() >= display_wire::maxDisplays) return "EAll four extended displays are in use.";
         std::unique_ptr<WindowsExtendedDisplay> display(new WindowsExtendedDisplay());
         const auto status = display->open();
         if (status != "N") return status;
-        draggingIntoViewer_ = false;
+        if (displays_.empty()) draggingIntoViewer_ = false;
         displayOwner_ = client;
-        extendedDisplay_ = std::move(display);
+        displays_.emplace(id, std::move(display));
         return status;
     }
-    if (client != displayOwner_) return {};
+    auto it = displays_.find(id);
+    if (it == displays_.end()) return {};
+    if (request == "L") return "L";
+    std::string reply;
     if (request != "C") {
-        auto reply = extendedDisplay_->request(request);
+        reply = it->second->request(request);
         if (reply.empty() || reply.front() != 'E') return reply;
-        extendedDisplay_.reset();
-        displayOwner_ = nullptr;
-        return reply;
     }
-    extendedDisplay_.reset();
-    displayOwner_ = nullptr;
-    return {};
+    displays_.erase(it);
+    if (displays_.empty()) displayOwner_ = nullptr;
+    return reply;
 #else
     return "EAn extended display requires a Windows host.";
 #endif
@@ -661,7 +666,7 @@ void Server::routingShape(BaseClientProxy* client, SInt32& x, SInt32& y,
                           SInt32& w, SInt32& h) const
 {
 #ifdef _WIN32
-    if (client == m_primaryClient && extendedDisplay_ && extendedDisplay_->routingShape(x,y,w,h))
+    if (client == m_primaryClient && !displays_.empty() && displays_.begin()->second->routingShape(x,y,w,h))
         return;
 #endif
     client->getShape(x,y,w,h);
@@ -1913,9 +1918,11 @@ Server::onMouseMovePrimary(SInt32 x, SInt32 y)
 	// A window drag into the native virtual desktop must keep its local
     // pointer until it returns to the physical screens.
 #ifdef _WIN32
-    if (extendedDisplay_) {
+    if (!displays_.empty()) {
         const bool outside = x < ax || y < ay || x >= ax+aw || y >= ay+ah;
-        if (extendedDisplay_->draggingAtViewerEdge(x,y,zoneSize)) {
+        if (std::any_of(displays_.begin(), displays_.end(), [&](const decltype(displays_)::value_type& display) {
+                return display.second->draggingAtViewerEdge(x,y,zoneSize);
+            })) {
             draggingIntoViewer_ = true;
             noSwitch(x,y);
             return false;
@@ -2394,7 +2401,7 @@ Server::removeClient(BaseClientProxy* client)
 
 #ifdef _WIN32
     if (displayOwner_ == client) {
-        extendedDisplay_.reset();
+        displays_.clear();
         displayOwner_ = nullptr;
     }
 #endif

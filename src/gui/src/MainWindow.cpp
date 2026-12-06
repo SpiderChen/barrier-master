@@ -50,6 +50,7 @@
 #if defined(Q_OS_MAC)
 #include <ApplicationServices/ApplicationServices.h>
 #include "ExtendedDisplayWindow.h"
+#include "barrier/DisplayWire.h"
 #include <QCheckBox>
 #endif
 
@@ -145,19 +146,21 @@ MainWindow::MainWindow(QSettings& settings, AppConfig& appConfig) :
     independent->setToolTip(tr("Direct clicks and typing to the selected Windows app. Turn off for apps that require the shared Windows cursor."));
     formLayout_3->addRow(independent);
     formLayout_3->addRow(displayButton);
-    connect(displayButton, &QPushButton::clicked, this, [this, independent] {
+    connect(displayButton, &QPushButton::clicked, this, [this, independent, displayButton] {
         if (barrierState() != barrierConnected && barrierState() != barrierTransfering) {
             QMessageBox::information(this, tr("Windows extended display"), tr("Connect Barrier to the Windows host first."));
             return;
         }
-        if (!displayWindow_) {
-            displayWindow_ = new ExtendedDisplayWindow(displayDirectory_.filePath("viewer"), this, independent->isChecked());
-            independent->setEnabled(false);
-            connect(displayWindow_.data(), &QObject::destroyed, independent, [independent]{ independent->setEnabled(true); });
-        }
-        displayWindow_->showNormal();
-        displayWindow_->raise();
-        displayWindow_->activateWindow();
+        auto* window = new ExtendedDisplayWindow(displayDirectory_.filePath("viewer"), nullptr, independent->isChecked());
+        window->setWindowTitle(tr("Windows extended display %1").arg(++nextDisplayNumber_));
+        displayWindows_.insert(window);
+        displayButton->setEnabled(displayWindows_.size() < int(display_wire::maxDisplays));
+        connect(window, &QObject::destroyed, this, [this, window, displayButton] {
+            displayWindows_.remove(window);
+            displayButton->setEnabled(true);
+            if (!isVisible() && displayWindows_.isEmpty()) setVisible(false);
+        });
+        window->show();
     });
 #endif
     createMenuBar();
@@ -214,6 +217,9 @@ MainWindow::MainWindow(QSettings& settings, AppConfig& appConfig) :
 
 MainWindow::~MainWindow()
 {
+#ifdef Q_OS_MAC
+    qDeleteAll(displayWindows_.values());
+#endif
     if (appConfig().processMode() == Desktop) {
         m_ExpectedRunningState = kStopped;
         stopDesktop();
@@ -964,6 +970,7 @@ void MainWindow::setVisible(bool visible)
 #pragma GCC diagnostic ignored "-Wdeprecated-declarations"
     GetCurrentProcess(&psn);
 #pragma GCC diagnostic pop
+    if (!visible && !displayWindows_.isEmpty()) return;
     if (visible)
         TransformProcessType(&psn, kProcessTransformToForegroundApplication);
     else

@@ -31,7 +31,7 @@ bool ClientProxy1_8::parseMessage(const UInt8* code)
     std::string request;
     if (!ProtocolUtil::readf(getStream(), kMsgDExtendedDisplay + 4, &windowId, &request) ||
         request.empty() || request.size() > 128) return false;
-    const auto reply = getServer()->extendedDisplayRequest(this, request);
+    const auto reply = getServer()->extendedDisplayRequest(this, windowId, request);
     if (!reply.empty()) ProtocolUtil::writef(getStream(), kMsgDExtendedDisplay, windowId, &reply);
     return true;
 }

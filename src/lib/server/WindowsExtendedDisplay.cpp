@@ -5,6 +5,7 @@
 #endif
 #include "server/WindowsExtendedDisplay.h"
 #include "server/DisplayWindowInput.h"
+#include "server/DisplayCapture.h"
 #include "barrier/DisplayWire.h"
 #include <windows.h>
 #include <setupapi.h>
@@ -102,17 +103,57 @@ bool lookupMonitor(int slot, RECT& bounds, std::wstring& device) {
     }
     return false;
 }
+// All leased monitors share a single burst allowance and sustained image budget.
+class ImageBudget {
+public:
+    bool consume(size_t bytes) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        const auto now = Clock::now();
+        credit_ = std::min<double>(display_wire::max_update, credit_ +
+            std::chrono::duration<double>(now - updated_).count() * display_wire::bytes_per_second);
+        updated_ = now;
+        if (bytes > credit_) return false;
+        credit_ -= bytes;
+        return true;
+    }
+private:
+    std::mutex mutex_;
+    double credit_ = display_wire::max_update;
+    Clock::time_point updated_ = Clock::now();
+};
+ImageBudget imageBudget;
+std::mutex leasesMutex;
+std::set<int> leasedSlots;
 struct MonitorLayout {
-    std::wstring viewer;
+    std::set<int> slots;
     RECT others{};
 };
 BOOL CALLBACK collectOtherMonitors(HMONITOR monitor, HDC, LPRECT, LPARAM context) {
     auto& layout = *reinterpret_cast<MonitorLayout*>(context);
     MONITORINFOEXW info{};
     info.cbSize = sizeof(info);
-    if (GetMonitorInfoW(monitor, &info) && layout.viewer != info.szDevice)
-        UnionRect(&layout.others, &layout.others, &info.rcMonitor);
+    if (!GetMonitorInfoW(monitor, &info)) return TRUE;
+    DISPLAY_DEVICEW target{};
+    target.cb = sizeof(target);
+    for (DWORD i = 0; EnumDisplayDevicesW(info.szDevice, i, &target, EDD_GET_DEVICE_INTERFACE_NAME); ++i) {
+        if (!(target.StateFlags & DISPLAY_DEVICE_ACTIVE)) continue;
+        std::wstring id(target.DeviceID);
+        for (auto& ch : id) ch = towupper(ch);
+        if (id.find(L"#PSCCDD0#") == id.npos) continue;
+        for (int slot : layout.slots)
+            if (id.find(L"&UID" + std::to_wstring(256+slot) + L"#") != id.npos) return TRUE;
+    }
+    UnionRect(&layout.others, &layout.others, &info.rcMonitor);
     return TRUE;
+}
+RECT physicalBounds() {
+    MonitorLayout layout;
+    {
+        std::lock_guard<std::mutex> lock(leasesMutex);
+        layout.slots = leasedSlots;
+    }
+    EnumDisplayMonitors(nullptr, nullptr, collectOtherMonitors, reinterpret_cast<LPARAM>(&layout));
+    return layout.others;
 }
 
 // Choose from modes actually advertised by this monitor. Keep the current
@@ -176,8 +217,7 @@ struct WindowsExtendedDisplay::Impl {
     std::condition_variable captureWake;
     bool captureRequested = false;
     std::string completed;
-    Clock::time_point opened, nextFrame{}, creditTime{};
-    double credit = display_wire::max_update;
+    Clock::time_point opened, nextFrame{}, refreshLayout{};
     RECT bounds{};
     std::wstring device;
     bool located = false;
@@ -185,6 +225,7 @@ struct WindowsExtendedDisplay::Impl {
     int requestedW = 0, requestedH = 0;
     int streamW = display_wire::legacyWidth, streamH = display_wire::legacyHeight;
     Clock::time_point lastModeRequest{}, settleUntil{};
+    DisplayCapture surface;
     DisplayWindowInput directed;
     unsigned buttons = 0;
     std::set<unsigned> keys;
@@ -219,7 +260,11 @@ struct WindowsExtendedDisplay::Impl {
         captureWake.notify_one();
         if (captureWorker.joinable()) captureWorker.join();
         if (heartbeat.joinable()) heartbeat.join();
-        if (slot >= 0) driverCommand(driver, removeMonitor, slot);
+        if (slot >= 0) {
+            driverCommand(driver, removeMonitor, slot);
+            std::lock_guard<std::mutex> lock(leasesMutex);
+            leasedSlots.erase(slot);
+        }
         if (driver != INVALID_HANDLE_VALUE) CloseHandle(driver);
         if (gdiplus) Gdiplus::GdiplusShutdown(gdiplus);
     }
@@ -238,11 +283,13 @@ std::string WindowsExtendedDisplay::open() {
     if (s.driver == INVALID_HANDLE_VALUE) return "EInstall the standalone Parsec Virtual Display Driver on Windows, then reopen this window.";
     Gdiplus::GdiplusStartupInput init;
     if (Gdiplus::GdiplusStartup(&s.gdiplus, &init, nullptr) != Gdiplus::Ok) return "EWindows JPEG encoder initialization failed.";
-    MonitorLayout layout;
-    EnumDisplayMonitors(nullptr, nullptr, collectOtherMonitors, reinterpret_cast<LPARAM>(&layout));
-    s.routingBounds = layout.others;
+    s.routingBounds = physicalBounds();
     s.slot = driverCommand(s.driver, addMonitor);
     if (s.slot < 0) return "EWindows could not create the virtual monitor.";
+    {
+        std::lock_guard<std::mutex> lock(leasesMutex);
+        leasedSlots.insert(s.slot);
+    }
     s.running = true;
     s.heartbeat = std::thread([&s] {
         while (s.running) {
@@ -250,7 +297,7 @@ std::string WindowsExtendedDisplay::open() {
             std::this_thread::sleep_for(std::chrono::milliseconds(50));
         }
     });
-    s.opened = s.creditTime = Clock::now();
+    s.opened = Clock::now();
     s.captureWorker = std::thread([&s]{ s.captureLoop(); });
     return "N";
 }
@@ -269,12 +316,15 @@ void WindowsExtendedDisplay::Impl::captureLoop() {
         else if (!interactiveDesktop()) packet = "EThe Windows desktop is locked.";
         else if (lookupMonitor(slot,bounds,device)) {
             located = true;
-            MonitorLayout layout{device, {}};
-            EnumDisplayMonitors(nullptr, nullptr, collectOtherMonitors, reinterpret_cast<LPARAM>(&layout));
+            RECT physical{};
+            if (Clock::now() >= refreshLayout) {
+                physical = physicalBounds();
+                refreshLayout = Clock::now() + std::chrono::milliseconds(400);
+            }
             {
                 std::lock_guard<std::mutex> guard(captureMutex);
                 viewerBounds = bounds;
-                if (!IsRectEmpty(&layout.others)) routingBounds = layout.others;
+                if (!IsRectEmpty(&physical)) routingBounds = physical;
             }
             const auto now = Clock::now();
             if (wantedW && wantedH && (wantedW != appliedW || wantedH != appliedH) &&
@@ -311,10 +361,6 @@ std::string WindowsExtendedDisplay::Impl::frame() {
     const auto now = Clock::now();
     if (now < nextFrame) return adaptive ? "B" : "N";
     nextFrame = now + std::chrono::milliseconds(adaptive ? 32 : 65);
-    credit = std::min<double>(display_wire::max_update, credit +
-        std::chrono::duration<double>(now - creditTime).count() * display_wire::bytes_per_second);
-    creditTime = now;
-    if (credit < 1024) return "N";
     const int sw = bounds.right - bounds.left, sh = bounds.bottom - bounds.top;
     double scale = std::min(1., std::min(double(streamW)/sw, double(streamH)/sh));
     int w = std::max(1, int(sw*scale)), h = std::max(1, int(sh*scale));
@@ -324,35 +370,10 @@ std::string WindowsExtendedDisplay::Impl::frame() {
         previous.assign(w*h*4, 0);
         initialized.assign(h, false);
     }
-    // Capture the named monitor DC, never a desktop-wide screen rectangle.
-    HDC source = CreateDCW(L"DISPLAY", device.c_str(), nullptr, nullptr);
-    if (!source) return "EThe Windows extended display is unavailable.";
-    HDC dest = CreateCompatibleDC(source);
-    BITMAPINFO info{};
-    info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
-    info.bmiHeader.biWidth = width;
-    info.bmiHeader.biHeight = -height;
-    info.bmiHeader.biPlanes = 1;
-    info.bmiHeader.biBitCount = 32;
-    void* pixels = nullptr;
-    HBITMAP bitmap = CreateDIBSection(source, &info, DIB_RGB_COLORS, &pixels, nullptr, 0);
-    std::string result = "ECannot capture the Windows extended display.";
-    if (dest && bitmap && pixels) {
-        HGDIOBJ old = SelectObject(dest, bitmap);
-        SetStretchBltMode(dest, HALFTONE);
-        SetBrushOrgEx(dest, 0, 0, nullptr);
-        if (StretchBlt(dest, 0, 0, width, height, source, 0, 0, sw, sh, SRCCOPY | CAPTUREBLT)) {
-            GdiFlush();
-            auto* rgb = static_cast<unsigned char*>(pixels);
-            result = adaptive ? preview(rgb) : std::string();
-            if (result.empty()) result = encode(rgb);
-        }
-        SelectObject(dest, old);
-    }
-    if (bitmap) DeleteObject(bitmap);
-    if (dest) DeleteDC(dest);
-    DeleteDC(source);
-    return result;
+    auto* pixels = surface.read(device, sw, sh, width, height);
+    if (!pixels) return "N";
+    std::string result = adaptive ? preview(pixels) : std::string();
+    return result.empty() ? encode(pixels) : result;
 }
 namespace {
 std::string jpeg(unsigned char* pixels, int w, int h, int stride, ULONG quality) {
@@ -414,11 +435,10 @@ std::string WindowsExtendedDisplay::Impl::preview(unsigned char* pixels) {
         auto data = jpeg(thumbnail.data(), w, h, w*4, 50);
         if (data.empty() || data.size()+9 > display_wire::bytes_per_second/20) continue;
         previewTier = tier && data.size() < display_wire::bytes_per_second/45 ? tier-1 : tier;
-        if (data.size()+9 > credit) return "B";
+        if (!imageBudget.consume(data.size()+9)) return "B";
         std::string result = "V";
         for (int n : {width,height,w,h}) display_wire::append(result,n);
         result += data;
-        credit -= result.size();
         lastPreview = now;
         sample.swap(current);
         std::fill(initialized.begin(), initialized.end(), false);
@@ -452,7 +472,7 @@ std::string WindowsExtendedDisplay::Impl::encode(unsigned char* pixels) {
     for (; rows > 0; rows /= 2) {
         auto data = jpeg(pixels+y*stride+4*left, w, rows, stride, 65);
         if (data.empty() || data.size()+13 > display_wire::max_update) continue;
-        if (data.size()+13 > credit) return "N";
+        if (!imageBudget.consume(data.size()+13)) return "N";
         std::string result = "F";
         for (int n : {width,height,left,y,w,rows}) display_wire::append(result,n);
         result += data;
@@ -461,7 +481,6 @@ std::string WindowsExtendedDisplay::Impl::encode(unsigned char* pixels) {
             initialized[row] = true;
         }
         scanRow = (y+rows) % height;
-        credit -= result.size();
         return result;
     }
     return "N";

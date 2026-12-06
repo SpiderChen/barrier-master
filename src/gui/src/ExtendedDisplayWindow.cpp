@@ -2,6 +2,11 @@
 #include "ExtendedDisplayWindow.h"
 #include "barrier/DisplayWire.h"
 #include <QtEndian>
+#include <QGuiApplication>
+#ifdef Q_OS_MAC
+void configureDisplaySpace(WId);
+bool displaySpaceVisible(WId);
+#endif
 #include <QBuffer>
 #include <QImageReader>
 #include <QInputMethodEvent>
@@ -56,6 +61,12 @@ int windowsKey(int key) {
 ExtendedDisplayWindow::ExtendedDisplayWindow(const QString& path, QWidget* parent, bool independent) :
     QWidget(parent,Qt::Window), status_(tr("Opening Windows extended display…")), independent_(independent)
 {
+#ifdef Q_OS_MAC
+    if (QGuiApplication::platformName() == "cocoa") {
+        setWindowFlag(Qt::WindowFullscreenButtonHint);
+        configureDisplaySpace(winId());
+    }
+#endif
     setAttribute(Qt::WA_DeleteOnClose);
     setAttribute(Qt::WA_InputMethodEnabled);
     setFocusPolicy(Qt::StrongFocus);
@@ -163,7 +174,11 @@ void ExtendedDisplayWindow::receive() {
         } else if (p != "N" && p != "B") { fail(tr("Invalid extended display update.")); return; }
         if (p == "N") idlePolls_ = std::min(12, idlePolls_+1);
         else if (p != "B") idlePolls_ = 0;
-        poll_.start(isMinimized() ? 800 : (p == "N" ? 12+idlePolls_*5 : p == "B" ? 12 : 1));
+        bool background = isMinimized();
+#ifdef Q_OS_MAC
+        if (QGuiApplication::platformName() == "cocoa") background |= !displaySpaceVisible(winId());
+#endif
+        poll_.start(background ? 800 : (p == "N" ? 12+idlePolls_*5 : p == "B" ? 12 : 1));
     }
 }
 QRect ExtendedDisplayWindow::viewport() const {
@@ -240,6 +255,27 @@ bool ExtendedDisplayWindow::event(QEvent* e) {
     if (e->type() == QEvent::Resize || e->type() == QEvent::ScreenChangeInternal ||
         e->type() == QEvent::WindowStateChange)
         resizeTimer_.start(350);
+#ifdef Q_OS_MAC
+    if (e->type()==QEvent::ShortcutOverride || e->type()==QEvent::KeyPress || e->type()==QEvent::KeyRelease) {
+        const auto* key = static_cast<QKeyEvent*>(e);
+        // Qt maps the Mac Command key to ControlModifier. Reserve native
+        // window commands even while the viewer is forwarding keyboard input.
+        const bool command = key->modifiers()==Qt::ControlModifier;
+        const bool closeWindow = command && key->key()==Qt::Key_W;
+        const bool quit = command && key->key()==Qt::Key_Q;
+        const bool toggle = key->modifiers()==(Qt::ControlModifier | Qt::MetaModifier) && key->key()==Qt::Key_F;
+        if (closeWindow || quit || toggle) {
+            if (e->type()==QEvent::KeyPress && !key->isAutoRepeat()) {
+                if (closeWindow) close();
+                else if (quit) QCoreApplication::quit();
+                else if (isFullScreen()) showNormal();
+                else showFullScreen();
+            }
+            e->accept();
+            return true;
+        }
+    }
+#endif
     if (e->type()==QEvent::KeyPress || e->type()==QEvent::KeyRelease) {
         key(static_cast<QKeyEvent*>(e)); e->accept(); return true;
     }

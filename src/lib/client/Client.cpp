@@ -608,6 +608,8 @@ Client::cleanupScreen()
         displayTimer_ = nullptr;
     }
     displaySocket_.reset();
+    displayWindowIds_.clear();
+    supportsMultipleDisplays_ = false;
 #endif
     if (m_server != NULL) {
         if (m_ready) {
@@ -826,21 +828,36 @@ Client::handleResume(const Event&, void*)
 #ifndef _WIN32
 void Client::pollDisplay(const Event&, void*)
 {
-    displaySocket_->poll([this](const std::string& data) {
-        if (m_serverProtocolMinor >= 8 && m_useSecureNetwork) {
-            if (data == "O") ++displayWindowId_;
-            ProtocolUtil::writef(m_stream, kMsgDExtendedDisplay, displayWindowId_, &data);
-        } else if (data == "O") {
-            displaySocket_->reply("EUpdate both Barrier installations and enable SSL for the extended display.");
+    displaySocket_->poll([this](UInt32 id, const std::string& data) {
+        if (data == "O") {
+            if (displayWindowIds_.count(id)) return;
+            if (m_serverProtocolMinor < 8 || !m_useSecureNetwork) {
+                displaySocket_->reply(id,"EUpdate both Barrier installations and enable SSL for the extended display.");
+                return;
+            }
+            if (!displayWindowIds_.empty() && !supportsMultipleDisplays_) {
+                displaySocket_->reply(id,"EWait for the first display to open. Update Windows Barrier if it only supports one viewer.");
+                return;
+            }
+            displayWindowIds_.insert(id);
         }
+        if (!displayWindowIds_.count(id)) return;
+        ProtocolUtil::writef(m_stream, kMsgDExtendedDisplay, id, &data);
+        if (data == "O" && !supportsMultipleDisplays_) {
+            const std::string capability = "L";
+            ProtocolUtil::writef(m_stream, kMsgDExtendedDisplay, id, &capability);
+        }
+        if (data == "C") displayWindowIds_.erase(id);
     });
 }
 #endif
 void Client::extendedDisplayReply(UInt32 windowId, const std::string& data)
 {
 #ifndef _WIN32
-    if (displaySocket_ && m_serverProtocolMinor >= 8 && windowId == displayWindowId_)
-        displaySocket_->reply(data);
+    if (displaySocket_ && m_serverProtocolMinor >= 8 && displayWindowIds_.count(windowId)) {
+        if (data == "L") supportsMultipleDisplays_ = true;
+        else displaySocket_->reply(windowId,data);
+    }
 #endif
 }
 

@@ -21,6 +21,7 @@
 #include "barrier/IClient.h"
 #include "client/DisplayLocalSocket.h"
 #include <memory>
+#include <set>
 
 #include "barrier/Clipboard.h"
 #include "barrier/AudioChunk.h"
@@ -255,7 +256,8 @@ private:
     bool                m_hasAudioFormat;
     double              m_lastAudioChunkTime;
 #ifndef _WIN32
-    UInt32 displayWindowId_ = 0;
+    std::set<UInt32> displayWindowIds_;
+    bool supportsMultipleDisplays_ = false;
     std::unique_ptr<DisplayLocalSocket> displaySocket_;
     EventQueueTimer* displayTimer_ = nullptr;
     void pollDisplay(const Event&, void*);

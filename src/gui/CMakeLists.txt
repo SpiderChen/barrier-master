@@ -116,7 +116,7 @@ set(GUI_UI_FILES
 )
 
 if (APPLE)
-    list(APPEND GUI_SOURCE_FILES src/ExtendedDisplayWindow.cpp)
+    list(APPEND GUI_SOURCE_FILES src/ExtendedDisplayWindow.cpp src/MacDisplaySpace.mm)
 endif()
 
 if (WIN32)
@@ -148,7 +148,7 @@ if (WIN32)
     target_link_libraries (barrier ${DNSSD_LIB} ws2_32 iphlpapi)
 elseif (APPLE)
     find_library(APPSERVICES_LIB ApplicationServices)
-    target_link_libraries(barrier ${APPSERVICES_LIB})
+    target_link_libraries(barrier ${APPSERVICES_LIB} "-framework AppKit")
 else()
     target_link_libraries (barrier dns_sd)
 endif()
@@ -186,6 +186,6 @@ endif()
 
 if (APPLE)
     add_executable(extended_display_smoke EXCLUDE_FROM_ALL
-        test/ExtendedDisplaySmoke.cpp src/ExtendedDisplayWindow.cpp ../lib/client/DisplayLocalSocket.cpp)
-    target_link_libraries(extended_display_smoke Qt5::Widgets Qt5::Network)
+        test/ExtendedDisplaySmoke.cpp src/ExtendedDisplayWindow.cpp src/MacDisplaySpace.mm ../lib/client/DisplayLocalSocket.cpp)
+    target_link_libraries(extended_display_smoke Qt5::Widgets Qt5::Network "-framework AppKit")
 endif()

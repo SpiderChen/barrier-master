@@ -20,6 +20,7 @@ inline void append(std::string& out, unsigned value) {
 // Identifies input destined for the host desktop to its own sharing hook.
 constexpr uintptr_t windowsInputTag = 0x42584450;
 // Clients that never send a preferred size expect the original 720p limit.
+constexpr unsigned maxDisplays = 4;
 constexpr int legacyWidth = 1280;
 constexpr int legacyHeight = 720;
 constexpr int maxLongEdge = 3840;

@@ -159,7 +159,7 @@ public:
     //! Received copied file information from client
     void fileClipboardReceived(UInt32 fileNum, std::string content);
 
-    std::string extendedDisplayRequest(BaseClientProxy*, const std::string&);
+    std::string extendedDisplayRequest(BaseClientProxy*, UInt32, const std::string&);
 
     //! Store ClientListener pointer
     void                setListener(ClientListener* p) { m_clientListener = p; }
@@ -531,7 +531,7 @@ private:
     BaseClientProxy* displayOwner_ = nullptr;
 #ifdef _WIN32
     bool draggingIntoViewer_ = false;
-    std::unique_ptr<WindowsExtendedDisplay> extendedDisplay_;
+    std::map<UInt32,std::unique_ptr<WindowsExtendedDisplay>> displays_;
 #endif
     ServerArgs            m_args;
 };
