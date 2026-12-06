@@ -161,11 +161,13 @@ void ExtendedDisplayWindow::pointer(QPoint pos, Qt::MouseButtons held) {
     data.append(static_cast<char>(mask));
     send(data);
 }
-void ExtendedDisplayWindow::mouseMoveEvent(QMouseEvent* e) { pointer(e->pos(),e->buttons()); }
+void ExtendedDisplayWindow::mouseMoveEvent(QMouseEvent* e) {
+    if (isActiveWindow()) pointer(e->pos(),e->buttons());
+}
 void ExtendedDisplayWindow::mousePressEvent(QMouseEvent* e) { pointer(e->pos(),e->buttons()); }
 void ExtendedDisplayWindow::mouseReleaseEvent(QMouseEvent* e) { pointer(e->pos(),e->buttons()); }
 void ExtendedDisplayWindow::wheelEvent(QWheelEvent* e) {
-    if (!ready_ || !viewport().contains(e->pos())) return;
+    if (!ready_ || !isActiveWindow() || !viewport().contains(e->pos())) return;
     pointer(e->pos(),e->buttons());
     QPoint delta = e->angleDelta();
     if (delta.isNull()) delta = e->pixelDelta();

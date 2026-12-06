@@ -15,6 +15,8 @@ inline void append(std::string& out, unsigned value) {
     out.push_back(static_cast<char>(value >> 8));
     out.push_back(static_cast<char>(value));
 }
+// Identifies input destined for the host desktop to its own sharing hook.
+constexpr uintptr_t windowsInputTag = 0x42584450;
 constexpr int width = 1280;
 constexpr int height = 720;
 constexpr int bytes_per_second = 125000;

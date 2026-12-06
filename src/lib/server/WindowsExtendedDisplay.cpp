@@ -103,6 +103,7 @@ bool lookupMonitor(int slot, RECT& bounds, std::wstring& device) {
 void keyEvent(WORD code, bool down, bool unicode = false) {
     INPUT event{};
     event.type = INPUT_KEYBOARD;
+    event.ki.dwExtraInfo = display_wire::windowsInputTag;
     event.ki.wVk = unicode ? 0 : code;
     event.ki.wScan = unicode ? code : static_cast<WORD>(MapVirtualKeyW(code, MAPVK_VK_TO_VSC));
     event.ki.dwFlags = (down ? 0 : KEYEVENTF_KEYUP) | (unicode ? KEYEVENTF_UNICODE : 0);
@@ -113,6 +114,7 @@ void keyEvent(WORD code, bool down, bool unicode = false) {
 void mouseEvent(DWORD flags, LONG data = 0) {
     INPUT event{};
     event.type = INPUT_MOUSE;
+    event.mi.dwExtraInfo = display_wire::windowsInputTag;
     event.mi.dwFlags = flags;
     event.mi.mouseData = data;
     SendInput(1, &event, sizeof(event));
@@ -337,7 +339,19 @@ std::string WindowsExtendedDisplay::request(const std::string& m) {
     if (m[0] == 'M' && m.size() == 6) {
         int x = bounds.left + (static_cast<long long>(display_wire::word(&m[1]))*(bounds.right-bounds.left-1))/65535;
         int y = bounds.top + (static_cast<long long>(display_wire::word(&m[3]))*(bounds.bottom-bounds.top-1))/65535;
-        if (SetCursorPos(x,y)) s.setButtons(static_cast<unsigned char>(m[5]) & 7);
+        POINT current{};
+        if (!GetCursorPos(&current) || current.x != x || current.y != y) {
+            const int vw = GetSystemMetrics(SM_CXVIRTUALSCREEN), vh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
+            if (vw <= 0 || vh <= 0) return {};
+            INPUT move{};
+            move.type = INPUT_MOUSE;
+            move.mi.dwExtraInfo = display_wire::windowsInputTag;
+            move.mi.dwFlags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK;
+            move.mi.dx = ((x - GetSystemMetrics(SM_XVIRTUALSCREEN)) * 65536LL + 32768) / vw;
+            move.mi.dy = ((y - GetSystemMetrics(SM_YVIRTUALSCREEN)) * 65536LL + 32768) / vh;
+            if (SendInput(1,&move,sizeof(move)) != 1) return {};
+        }
+        s.setButtons(static_cast<unsigned char>(m[5]) & 7);
         return {};
     }
     POINT cursor{};
