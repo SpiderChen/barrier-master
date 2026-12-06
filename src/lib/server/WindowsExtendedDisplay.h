@@ -1,0 +1,17 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#pragma once
+#ifdef _WIN32
+#include <memory>
+#include <string>
+
+class WindowsExtendedDisplay {
+public:
+    WindowsExtendedDisplay();
+    ~WindowsExtendedDisplay();
+    std::string open();
+    std::string request(const std::string& message);
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
+#endif

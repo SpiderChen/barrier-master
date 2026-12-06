@@ -1,0 +1,36 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#pragma once
+#include <QLocalSocket>
+#include <QWidget>
+#include <QImage>
+#include <QTimer>
+
+class ExtendedDisplayWindow : public QWidget {
+public:
+    ExtendedDisplayWindow(const QString& socketPath, QWidget* parent);
+    ~ExtendedDisplayWindow() override;
+protected:
+    void paintEvent(QPaintEvent*) override;
+    void mouseMoveEvent(QMouseEvent*) override;
+    void mousePressEvent(QMouseEvent*) override;
+    void mouseReleaseEvent(QMouseEvent*) override;
+    void wheelEvent(QWheelEvent*) override;
+    void focusOutEvent(QFocusEvent*) override;
+    bool event(QEvent*) override;
+    void inputMethodEvent(QInputMethodEvent*) override;
+private:
+    void send(const QByteArray&);
+    void receive();
+    void fail(const QString&);
+    void pointer(QPoint, Qt::MouseButtons);
+    void key(QKeyEvent*);
+    void textInput(const QString&);
+    QRect viewport() const;
+    QLocalSocket socket_;
+    QTimer watchdog_, poll_;
+    QByteArray incoming_;
+    QImage image_;
+    QString status_;
+    bool ready_ = false;
+    unsigned buttons_ = 0;
+};

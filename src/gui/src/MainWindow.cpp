@@ -49,6 +49,7 @@
 
 #if defined(Q_OS_MAC)
 #include <ApplicationServices/ApplicationServices.h>
+#include "ExtendedDisplayWindow.h"
 #endif
 
 #if defined(Q_OS_WIN)
@@ -136,6 +137,20 @@ MainWindow::MainWindow(QSettings& settings, AppConfig& appConfig) :
 
     setupUi(this);
     setWindowIcon(QIcon(barrierLargeIcon));
+#ifdef Q_OS_MAC
+    auto* displayButton = new QPushButton(tr("Open Windows extended display"),m_pGroupClient);
+    formLayout_3->addRow(displayButton);
+    connect(displayButton, &QPushButton::clicked, this, [this] {
+        if (barrierState() != barrierConnected && barrierState() != barrierTransfering) {
+            QMessageBox::information(this, tr("Windows extended display"), tr("Connect Barrier to the Windows host first."));
+            return;
+        }
+        if (!displayWindow_) displayWindow_ = new ExtendedDisplayWindow(displayDirectory_.filePath("viewer"),this);
+        displayWindow_->showNormal();
+        displayWindow_->raise();
+        displayWindow_->activateWindow();
+    });
+#endif
     createMenuBar();
     loadSettings();
     initConnections();
@@ -611,6 +626,15 @@ void MainWindow::startBarrier()
 
     if (desktopMode)
     {
+#ifdef Q_OS_MAC
+        if (barrier_type() == BarrierType::Client && displayDirectory_.isValid()) {
+            const QString path = displayDirectory_.filePath("viewer");
+            QFile::remove(path); // A previous core process may have been terminated.
+            auto env = QProcessEnvironment::systemEnvironment();
+            env.insert("BARRIER_DISPLAY_SOCKET",path);
+            barrierProcess()->setProcessEnvironment(env);
+        }
+#endif
         barrierProcess()->start(app, args);
         if (!barrierProcess()->waitForStarted())
         {
@@ -764,6 +788,9 @@ bool MainWindow::serverArgs(QStringList& args, QString& app, QString& configFile
         args << "--log" << logFilename;
     }
 
+#ifdef Q_OS_WIN
+    if (settings().value("allowExtendedDisplay", false).toBool()) args << "--allow-extended-display";
+#endif
     if (!appConfig().getRequireClientCertificate()) {
         args << "--disable-client-cert-checking";
     }

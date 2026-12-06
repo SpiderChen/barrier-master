@@ -19,6 +19,8 @@
 #pragma once
 
 #include "barrier/IClient.h"
+#include "client/DisplayLocalSocket.h"
+#include <memory>
 
 #include "barrier/Clipboard.h"
 #include "barrier/AudioChunk.h"
@@ -100,6 +102,9 @@ public:
 
     //! Received server audio chunk
     void                audioChunkReceived(UInt8 mark, const std::string& data);
+
+    void compressedAudioReceived(const std::string& data);
+    void extendedDisplayReply(const std::string& data);
 
     //! Received copied file information
     void                fileClipboardReceived(UInt32 fileNum, std::string data);
@@ -249,5 +254,10 @@ private:
     AudioFormat         m_audioFormat;
     bool                m_hasAudioFormat;
     double              m_lastAudioChunkTime;
+#ifndef _WIN32
+    std::unique_ptr<DisplayLocalSocket> displaySocket_;
+    EventQueueTimer* displayTimer_ = nullptr;
+    void pollDisplay(const Event&, void*);
+#endif
     SInt16              m_serverProtocolMinor;
 };

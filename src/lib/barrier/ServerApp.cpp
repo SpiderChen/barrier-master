@@ -150,6 +150,7 @@ ServerApp::help()
            << "  -a, --address <address>  listen for clients on the given address.\n"
            << "  -c, --config <pathname>  use the named configuration file instead.\n"
            << HELP_COMMON_INFO_1
+           << "      --allow-extended-display allow trusted clients to open a Windows virtual monitor\n"
            << "      --disable-client-cert-checking disable client SSL certificate \n"
               "                                     checking (deprecated)\n"
            << WINAPI_INFO << HELP_SYS_INFO << HELP_COMMON_INFO_2 << "\n"

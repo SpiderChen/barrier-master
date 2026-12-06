@@ -388,6 +388,42 @@ Server::setConfig(const Config& config)
 	return true;
 }
 
+std::string Server::extendedDisplayRequest(BaseClientProxy* client, const std::string& request)
+{
+#ifdef _WIN32
+    if (!m_args.allowExtendedDisplay || !m_args.m_enableCrypto || !m_args.check_client_certificates ||
+        m_clientSet.count(client) == 0)
+        return "EEnable extended displays, SSL and client certificate verification in Windows Barrier settings.";
+    if (request == "O") {
+        if (displayOwner_) return "EAn extended display is already open.";
+        std::unique_ptr<WindowsExtendedDisplay> display(new WindowsExtendedDisplay());
+        const auto status = display->open();
+        if (status != "N") return status;
+        displayOwner_ = client;
+        extendedDisplay_ = std::move(display);
+        if (m_active == client) {
+            SInt32 x, y;
+            m_primaryClient->getCursorCenter(x,y);
+            switchScreen(m_primaryClient,x,y,false);
+        }
+        return status;
+    }
+    if (client != displayOwner_) return {};
+    if (request != "C") {
+        auto reply = extendedDisplay_->request(request);
+        if (reply.empty() || reply.front() != 'E') return reply;
+        extendedDisplay_.reset();
+        displayOwner_ = nullptr;
+        return reply;
+    }
+    extendedDisplay_.reset();
+    displayOwner_ = nullptr;
+    return {};
+#else
+    return "EAn extended display requires a Windows host.";
+#endif
+}
+
 void
 Server::adoptClient(BaseClientProxy* client)
 {
@@ -533,6 +569,7 @@ Server::switchScreen(BaseClientProxy* dst,
 				SInt32 x, SInt32 y, bool forScreensaver)
 {
 	assert(dst != NULL);
+	if (dst == displayOwner_) return;
 
 #ifndef NDEBUG
 	{
@@ -888,8 +925,8 @@ Server::isSwitchOkay(BaseClientProxy* newScreen,
 {
 	LOG((CLOG_DEBUG1 "try to leave \"%s\" on %s", getName(m_active).c_str(), Config::dirName(dir)));
 
-	// is there a neighbor?
-	if (newScreen == NULL) {
+	// The viewer is a local Windows monitor for the lifetime of the lease.
+	if (newScreen == NULL || newScreen == displayOwner_) {
 		// there's no neighbor.  we don't want to switch and we don't
 		// want to try to switch later.
 		LOG((CLOG_DEBUG1 "no neighbor %s", Config::dirName(dir)));
@@ -2329,6 +2366,12 @@ Server::removeClient(BaseClientProxy* client)
 	m_events->removeHandler(m_events->forClipboard().clipboardChanged(),
 							client->getEventTarget());
 
+#ifdef _WIN32
+    if (displayOwner_ == client) {
+        extendedDisplay_.reset();
+        displayOwner_ = nullptr;
+    }
+#endif
 	// remove from list
 	m_clients.erase(clientName);
 	m_clientSet.erase(i);

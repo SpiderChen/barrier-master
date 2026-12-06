@@ -63,8 +63,20 @@ SettingsDialog::SettingsDialog(QWidget* parent, AppConfig& config) :
     }
 
 #if defined(Q_OS_WIN)
+    allowExtendedDisplay->setChecked(config.settings().value("allowExtendedDisplay", false).toBool());
+    auto updateDisplayOption = [this] {
+        if (allowExtendedDisplay->isChecked()) {
+            m_pCheckBoxEnableCrypto->setChecked(true);
+            checkbox_require_client_certificate->setChecked(true);
+        }
+        m_pCheckBoxEnableCrypto->setEnabled(!allowExtendedDisplay->isChecked());
+        checkbox_require_client_certificate->setEnabled(!allowExtendedDisplay->isChecked());
+    };
+    connect(allowExtendedDisplay, &QCheckBox::toggled, this, updateDisplayOption);
+    updateDisplayOption();
     m_pComboElevate->setCurrentIndex(static_cast<int>(appConfig().elevateMode()));
 #else
+    allowExtendedDisplay->hide();
     // elevate checkbox is only useful on ms windows.
     m_pLabelElevate->hide();
     m_pComboElevate->hide();
@@ -88,6 +100,9 @@ void SettingsDialog::accept()
     m_appConfig.setAutoHide(m_pCheckBoxAutoHide->isChecked());
     m_appConfig.setAutoStart(m_pCheckBoxAutoStart->isChecked());
     m_appConfig.setMinimizeToTray(m_pCheckBoxMinimizeToTray->isChecked());
+#ifdef Q_OS_WIN
+    m_appConfig.settings().setValue("allowExtendedDisplay", allowExtendedDisplay->isChecked());
+#endif
     m_appConfig.saveSettings();
     QDialog::accept();
 }

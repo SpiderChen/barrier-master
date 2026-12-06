@@ -65,6 +65,9 @@ ArgParser::parseServerArgs(ServerArgs& args, int argc, const char* const* argv)
             // save screen change script path
             args.m_screenChangeScript = argv[++i];
         }
+        else if (isArg(i, argc, argv, nullptr, "--allow-extended-display")) {
+            args.allowExtendedDisplay = true;
+        }
         else if (isArg(i, argc, argv, nullptr, "--disable-client-cert-checking")) {
             args.check_client_certificates = false;
         } else {

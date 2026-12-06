@@ -32,9 +32,10 @@
 // 1.5:  adds file transfer and removes home brew crypto
 // 1.6:  adds clipboard streaming
 // 1.7:  adds server audio streaming
+// 1.8:  adds independent compressed audio blocks and extended display sessions
 // NOTE: with new version, barrier minor version should increment
 static const SInt16        kProtocolMajorVersion = 1;
-static const SInt16        kProtocolMinorVersion = 7;
+static const SInt16        kProtocolMinorVersion = 8;
 
 // default contact port number
 static const UInt16        kDefaultPort = 24800;
@@ -356,3 +357,5 @@ public:
     */
     SInt32                m_mx, m_my;
 };
+extern const char* kMsgDCompressedAudio;
+extern const char* kMsgDExtendedDisplay;

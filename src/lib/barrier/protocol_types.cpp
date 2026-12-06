@@ -53,3 +53,5 @@ const char*                kMsgEIncompatible    = "EICV%2i%2i";
 const char*                kMsgEBusy             = "EBSY";
 const char*                kMsgEUnknown        = "EUNK";
 const char*                kMsgEBad            = "EBAD";
+const char* kMsgDCompressedAudio = "DADP%s";
+const char* kMsgDExtendedDisplay = "DXDP%s";

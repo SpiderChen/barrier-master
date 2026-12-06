@@ -35,6 +35,7 @@
 #include "common/stdset.h"
 #include "common/stdvector.h"
 
+#include "server/WindowsExtendedDisplay.h"
 #include <atomic>
 #include <mutex>
 
@@ -157,6 +158,8 @@ public:
 
     //! Received copied file information from client
     void fileClipboardReceived(UInt32 fileNum, std::string content);
+
+    std::string extendedDisplayRequest(BaseClientProxy*, const std::string&);
 
     //! Store ClientListener pointer
     void                setListener(ClientListener* p) { m_clientListener = p; }
@@ -523,5 +526,9 @@ private:
     std::mutex          m_audioChunkMutex;
 
     ClientListener*        m_clientListener;
+    BaseClientProxy* displayOwner_ = nullptr;
+#ifdef _WIN32
+    std::unique_ptr<WindowsExtendedDisplay> extendedDisplay_;
+#endif
     ServerArgs            m_args;
 };

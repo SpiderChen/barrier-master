@@ -317,6 +317,15 @@ ServerProxy::parseMessage(const UInt8* code)
     else if (memcmp(code, kMsgDDragInfo, 4) == 0) {
         dragInfoReceived();
     }
+    else if (memcmp(code, kMsgDCompressedAudio, 4) == 0 ||
+             memcmp(code, kMsgDExtendedDisplay, 4) == 0) {
+        const bool audio = memcmp(code, kMsgDCompressedAudio, 4) == 0;
+        std::string data;
+        if (!ProtocolUtil::readf(m_stream, (audio ? kMsgDCompressedAudio : kMsgDExtendedDisplay) + 4, &data))
+            return kUnknown;
+        if (audio) m_client->compressedAudioReceived(data);
+        else m_client->extendedDisplayReply(data);
+    }
     else if (memcmp(code, kMsgDAudioTransfer, 4) == 0) {
         audioChunkReceived();
     }

@@ -28,3 +28,7 @@ target_link_libraries(server)
 if (UNIX)
     target_link_libraries(server synlib)
 endif()
+
+if (WIN32)
+    target_link_libraries(server setupapi gdiplus ole32)
+endif()

@@ -115,6 +115,10 @@ set(GUI_UI_FILES
     src/SetupWizardBase.ui
 )
 
+if (APPLE)
+    list(APPEND GUI_SOURCE_FILES src/ExtendedDisplayWindow.cpp)
+endif()
+
 if (WIN32)
     set (GUI_RC_FILES res/win/Barrier.rc)
 endif()

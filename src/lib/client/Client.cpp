@@ -21,6 +21,7 @@
 #include "client/ServerProxy.h"
 #include "barrier/Screen.h"
 #include "barrier/AudioChunk.h"
+#include "barrier/AudioAdpcm.h"
 #include "barrier/AudioStream.h"
 #include "barrier/FileClipboard.h"
 #include "barrier/FileChunk.h"
@@ -220,6 +221,16 @@ Client::disconnect(const char* msg)
 void
 Client::handshakeComplete()
 {
+#ifndef _WIN32
+    if (const char* path = std::getenv("BARRIER_DISPLAY_SOCKET")) {
+        displaySocket_.reset(new DisplayLocalSocket());
+        if (displaySocket_->listenAt(path)) {
+            displayTimer_ = m_events->newTimer(0.02, nullptr);
+            m_events->adoptHandler(Event::kTimer, displayTimer_,
+                new TMethodEventJob<Client>(this, &Client::pollDisplay));
+        } else displaySocket_.reset();
+    }
+#endif
     m_ready = true;
     m_screen->enable();
     sendEvent(m_events->forClient().connected(), NULL);
@@ -590,6 +601,14 @@ Client::cleanupConnection()
 void
 Client::cleanupScreen()
 {
+#ifndef _WIN32
+    if (displayTimer_) {
+        m_events->removeHandler(Event::kTimer,displayTimer_);
+        m_events->deleteTimer(displayTimer_);
+        displayTimer_ = nullptr;
+    }
+    displaySocket_.reset();
+#endif
     if (m_server != NULL) {
         if (m_ready) {
             m_screen->disable();
@@ -802,6 +821,32 @@ Client::handleResume(const Event&, void*)
         m_connectOnResume = false;
         connect();
     }
+}
+
+#ifndef _WIN32
+void Client::pollDisplay(const Event&, void*)
+{
+    displaySocket_->poll([this](const std::string& data) {
+        if (m_serverProtocolMinor >= 8 && m_useSecureNetwork) {
+            ProtocolUtil::writef(m_stream, kMsgDExtendedDisplay, &data);
+        } else if (data == "O") {
+            displaySocket_->reply("EUpdate both Barrier installations and enable SSL for the extended display.");
+        }
+    });
+}
+#endif
+void Client::extendedDisplayReply(const std::string& data)
+{
+#ifndef _WIN32
+    if (displaySocket_ && m_serverProtocolMinor >= 8) displaySocket_->reply(data);
+#endif
+}
+
+void Client::compressedAudioReceived(const std::string& data)
+{
+    if (m_serverProtocolMinor < 8 || !m_args.m_enableAudio || !m_hasAudioFormat) return;
+    const auto pcm = audio_adpcm::decode(data, m_audioFormat.m_sampleRate / 50, m_audioFormat.m_channels);
+    if (!pcm.empty()) audioChunkReceived(kDataChunk, pcm);
 }
 
 void

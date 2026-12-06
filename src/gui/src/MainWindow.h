@@ -38,6 +38,11 @@
 #include "LogWindow.h"
 
 #include <QMutex>
+#ifdef Q_OS_MAC
+#include <QPointer>
+#include <QTemporaryDir>
+class ExtendedDisplayWindow;
+#endif
 
 class QAction;
 class QMenu;
@@ -171,6 +176,10 @@ public slots:
         void updateSSLFingerprint();
 
     private:
+#ifdef Q_OS_MAC
+        QTemporaryDir displayDirectory_{"/tmp/barrier-display-XXXXXX"};
+        QPointer<ExtendedDisplayWindow> displayWindow_;
+#endif
         QSettings& m_Settings;
         AppConfig* m_AppConfig;
         QProcess* m_pBarrier;

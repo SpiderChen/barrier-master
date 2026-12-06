@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - main
+      - feature/windows-extended-display
     tags:
       - "*"
   pull_request:
