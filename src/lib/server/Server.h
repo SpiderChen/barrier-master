@@ -220,6 +220,8 @@ private:
     // jump to screen
     void                jumpToScreen(BaseClientProxy*);
 
+    void routingShape(BaseClientProxy*, SInt32&, SInt32&, SInt32&, SInt32&) const;
+
     // convert pixel position to fraction, using x or y depending on the
     // direction.
     float                mapToFraction(BaseClientProxy*, EDirection,
@@ -528,6 +530,7 @@ private:
     ClientListener*        m_clientListener;
     BaseClientProxy* displayOwner_ = nullptr;
 #ifdef _WIN32
+    bool draggingIntoViewer_ = false;
     std::unique_ptr<WindowsExtendedDisplay> extendedDisplay_;
 #endif
     ServerArgs            m_args;

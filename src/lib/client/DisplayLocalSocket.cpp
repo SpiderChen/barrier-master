@@ -53,6 +53,7 @@ void DisplayLocalSocket::reply(const std::string& data) {
     uint32_t len = htonl(static_cast<uint32_t>(data.size()));
     outgoing_.append(reinterpret_cast<const char*>(&len),4);
     outgoing_ += data;
+    flush();
 }
 void DisplayLocalSocket::poll(const std::function<void(const std::string&)>& request) {
     if (closed_) { closed_ = false; request("C"); }
@@ -77,13 +78,16 @@ void DisplayLocalSocket::poll(const std::function<void(const std::string&)>& req
         incoming_.erase(0,4+len);
         request(payload);
     }
+    flush();
+}
+void DisplayLocalSocket::flush() {
     if (!outgoing_.empty() && window_ >= 0) {
 #ifdef MSG_NOSIGNAL
         const int flags = MSG_NOSIGNAL;
 #else
         const int flags = 0;
 #endif
-        n = send(window_,outgoing_.data(),outgoing_.size(),flags);
+        ssize_t n = send(window_,outgoing_.data(),outgoing_.size(),flags);
         if (n > 0) outgoing_.erase(0,static_cast<size_t>(n));
         else if (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) closeWindow();
     }

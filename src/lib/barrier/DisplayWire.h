@@ -5,8 +5,10 @@
 
 namespace display_wire {
 // Each message begins with an operation byte. O=open, C=close, P=poll,
-// R=release held inputs, M=pointer (normalized x,y,button mask), W=wheel
+// S=preferred pixel width,height, R=release held inputs, M=pointer (normalized x,y,button mask), W=wheel
 // (signed x,y), K=virtual key (code,pressed), T=UTF-16 text.
+// Lowercase m,w,k,t select directed window input. A acknowledges support after S.
+// V=full width,height,preview width,height + JPEG.
 // Replies: B=capture pending, N=no pixels, E=error text, F=frame width,height,x,y,w,h + JPEG.
 inline unsigned word(const char* p) {
     return (static_cast<uint8_t>(p[0]) << 8) | static_cast<uint8_t>(p[1]);
@@ -17,8 +19,15 @@ inline void append(std::string& out, unsigned value) {
 }
 // Identifies input destined for the host desktop to its own sharing hook.
 constexpr uintptr_t windowsInputTag = 0x42584450;
-constexpr int width = 1280;
-constexpr int height = 720;
+// Clients that never send a preferred size expect the original 720p limit.
+constexpr int legacyWidth = 1280;
+constexpr int legacyHeight = 720;
+constexpr int maxLongEdge = 3840;
+constexpr int maxShortEdge = 2160;
+inline bool validSize(unsigned w, unsigned h) {
+    return w && h && w <= maxLongEdge && h <= maxLongEdge &&
+           (w <= maxShortEdge || h <= maxShortEdge);
+}
 constexpr int bytes_per_second = 125000;
 constexpr unsigned max_update = 32768;
 }

@@ -53,8 +53,8 @@ int windowsKey(int key) {
     }
 }
 }
-ExtendedDisplayWindow::ExtendedDisplayWindow(const QString& path, QWidget* parent) :
-    QWidget(parent,Qt::Window), status_(tr("Opening Windows extended display…"))
+ExtendedDisplayWindow::ExtendedDisplayWindow(const QString& path, QWidget* parent, bool independent) :
+    QWidget(parent,Qt::Window), status_(tr("Opening Windows extended display…")), independent_(independent)
 {
     setAttribute(Qt::WA_DeleteOnClose);
     setAttribute(Qt::WA_InputMethodEnabled);
@@ -62,11 +62,13 @@ ExtendedDisplayWindow::ExtendedDisplayWindow(const QString& path, QWidget* paren
     setMouseTracking(true);
     setWindowTitle(tr("Windows extended display"));
     resize(960,540);
+    resizeTimer_.setSingleShot(true);
+    connect(&resizeTimer_, &QTimer::timeout, this, &ExtendedDisplayWindow::sendViewportSize);
     watchdog_.setSingleShot(true);
     poll_.setSingleShot(true);
     connect(&watchdog_, &QTimer::timeout, this,[this]{fail(tr("The extended display timed out."));});
     connect(&poll_, &QTimer::timeout, this,[this]{send("P"); watchdog_.start(12000);});
-    connect(&socket_, &QLocalSocket::connected,this,[this]{send("O");});
+    connect(&socket_, &QLocalSocket::connected,this,[this]{send("O"); sendViewportSize();});
     connect(&socket_, &QLocalSocket::readyRead,this,[this]{receive();});
     connect(&socket_, &QLocalSocket::disconnected,this,[this]{
         if (ready_ || watchdog_.isActive()) fail(tr("Barrier disconnected from the Windows host."));
@@ -97,6 +99,31 @@ void ExtendedDisplayWindow::send(const QByteArray& data) {
     packet += data;
     socket_.write(packet);
 }
+void ExtendedDisplayWindow::sendInput(QByteArray data) {
+    if (independent_) {
+        if (!supportsIndependent_) {
+            setWindowTitle(tr("Update Windows Barrier to enable independent input"));
+            return;
+        }
+        data[0] = char(data.at(0) - 'A' + 'a');
+    }
+    send(data);
+}
+void ExtendedDisplayWindow::sendViewportSize() {
+    if (isMinimized() || size().isEmpty() || socket_.state() != QLocalSocket::ConnectedState) return;
+    QSize pixels = size() * devicePixelRatioF();
+    const QSize limit = width() >= height()
+        ? QSize(display_wire::maxLongEdge, display_wire::maxShortEdge)
+        : QSize(display_wire::maxShortEdge, display_wire::maxLongEdge);
+    if (!display_wire::validSize(pixels.width(), pixels.height()))
+        pixels.scale(limit, Qt::KeepAspectRatio);
+    if (pixels.isEmpty() || pixels == sentSize_) return;
+    QByteArray data("S");
+    appendWord(data, pixels.width());
+    appendWord(data, pixels.height());
+    send(data);
+    sentSize_ = pixels;
+}
 void ExtendedDisplayWindow::receive() {
     incoming_ += socket_.readAll();
     while (incoming_.size() >= 4) {
@@ -105,20 +132,24 @@ void ExtendedDisplayWindow::receive() {
         if (incoming_.size() < static_cast<int>(size + 4)) return;
         QByteArray p = incoming_.mid(4,size);
         incoming_.remove(0,4+size);
+        if (p == "A") { supportsIndependent_ = true; continue; }
         watchdog_.stop();
         if (p[0]=='E') { fail(QString::fromUtf8(p.mid(1))); return; }
-        if (p[0]=='F' && size >= 14) {
+        const bool preview = p[0]=='V';
+        if ((preview && size >= 10) || (p[0]=='F' && size >= 14)) {
             const char* d = p.constData();
             int w = display_wire::word(d+1), h = display_wire::word(d+3);
-            QRect patch(display_wire::word(d+5),display_wire::word(d+7),
-                        display_wire::word(d+9),display_wire::word(d+11));
-            if (!w || !h || w>display_wire::width || h>display_wire::height ||
+            QRect patch = preview ? QRect(0,0,w,h) : QRect(display_wire::word(d+5),display_wire::word(d+7),
+                                                                display_wire::word(d+9),display_wire::word(d+11));
+            QSize encoded = preview ? QSize(display_wire::word(d+5),display_wire::word(d+7)) : patch.size();
+            if (!display_wire::validSize(w,h) ||
+                encoded.isEmpty() || (preview && (encoded.width()>640 || encoded.height()>640)) ||
                 patch.isEmpty() || !QRect(0,0,w,h).contains(patch)) { fail(tr("Invalid display region.")); return; }
-            QByteArray jpeg = p.mid(13);
+            QByteArray jpeg = p.mid(preview ? 9 : 13);
             QBuffer buffer(&jpeg);
             buffer.open(QIODevice::ReadOnly);
             QImageReader reader(&buffer,"jpeg");
-            if (reader.size() != patch.size()) { fail(tr("Invalid display image dimensions.")); return; }
+            if (reader.size() != encoded) { fail(tr("Invalid display image dimensions.")); return; }
             auto region = reader.read();
             if (region.isNull()) { fail(tr("Cannot decode the display image.")); return; }
             if (image_.size() != QSize(w,h)) {
@@ -126,11 +157,13 @@ void ExtendedDisplayWindow::receive() {
                 image_.fill(Qt::black);
             }
             QPainter painter(&image_);
-            painter.drawImage(patch.topLeft(),region);
+            painter.drawImage(patch,region);
             ready_ = true;
             update();
         } else if (p != "N" && p != "B") { fail(tr("Invalid extended display update.")); return; }
-        poll_.start(isMinimized() ? 800 : (p == "N" && ready_ ? 140 : 25));
+        if (p == "N") idlePolls_ = std::min(12, idlePolls_+1);
+        else if (p != "B") idlePolls_ = 0;
+        poll_.start(isMinimized() ? 800 : (p == "N" ? 12+idlePolls_*5 : p == "B" ? 12 : 1));
     }
 }
 QRect ExtendedDisplayWindow::viewport() const {
@@ -159,7 +192,7 @@ void ExtendedDisplayWindow::pointer(QPoint pos, Qt::MouseButtons held) {
     appendWord(data,qBound(0,pos.x()-r.x(),r.width()-1)*65535LL/(r.width()-1));
     appendWord(data,qBound(0,pos.y()-r.y(),r.height()-1)*65535LL/(r.height()-1));
     data.append(static_cast<char>(mask));
-    send(data);
+    sendInput(data);
 }
 void ExtendedDisplayWindow::mouseMoveEvent(QMouseEvent* e) {
     if (isActiveWindow()) pointer(e->pos(),e->buttons());
@@ -171,7 +204,7 @@ void ExtendedDisplayWindow::wheelEvent(QWheelEvent* e) {
     pointer(e->pos(),e->buttons());
     QPoint delta = e->angleDelta();
     if (delta.isNull()) delta = e->pixelDelta();
-    QByteArray data("W"); appendWord(data,delta.x()); appendWord(data,delta.y()); send(data);
+    QByteArray data("W"); appendWord(data,delta.x()); appendWord(data,delta.y()); sendInput(data);
 }
 void ExtendedDisplayWindow::focusOutEvent(QFocusEvent* e) {
     if (ready_) send("R");
@@ -182,9 +215,9 @@ void ExtendedDisplayWindow::textInput(const QString& text) {
     QByteArray data("T");
     for (QChar c : text) {
         appendWord(data,c.unicode());
-        if (data.size() >= 125 && !c.isHighSurrogate()) { send(data); data = "T"; }
+        if (data.size() >= 125 && !c.isHighSurrogate()) { sendInput(data); data = "T"; }
     }
-    if (data.size()>1) send(data);
+    if (data.size()>1) sendInput(data);
 }
 void ExtendedDisplayWindow::inputMethodEvent(QInputMethodEvent* e) {
     if (ready_) textInput(e->commitString());
@@ -200,10 +233,13 @@ void ExtendedDisplayWindow::key(QKeyEvent* e) {
     }
     int vk = windowsKey(e->key());
     if (vk) {
-        QByteArray data("K"); data.append(static_cast<char>(vk)); data.append(static_cast<char>(down)); send(data);
+        QByteArray data("K"); data.append(static_cast<char>(vk)); data.append(static_cast<char>(down)); sendInput(data);
     }
 }
 bool ExtendedDisplayWindow::event(QEvent* e) {
+    if (e->type() == QEvent::Resize || e->type() == QEvent::ScreenChangeInternal ||
+        e->type() == QEvent::WindowStateChange)
+        resizeTimer_.start(350);
     if (e->type()==QEvent::KeyPress || e->type()==QEvent::KeyRelease) {
         key(static_cast<QKeyEvent*>(e)); e->accept(); return true;
     }

@@ -7,7 +7,7 @@
 
 class ExtendedDisplayWindow : public QWidget {
 public:
-    ExtendedDisplayWindow(const QString& socketPath, QWidget* parent);
+    ExtendedDisplayWindow(const QString& socketPath, QWidget* parent, bool independent = true);
     ~ExtendedDisplayWindow() override;
 protected:
     void paintEvent(QPaintEvent*) override;
@@ -20,17 +20,22 @@ protected:
     void inputMethodEvent(QInputMethodEvent*) override;
 private:
     void send(const QByteArray&);
+    void sendInput(QByteArray);
     void receive();
+    void sendViewportSize();
     void fail(const QString&);
     void pointer(QPoint, Qt::MouseButtons);
     void key(QKeyEvent*);
     void textInput(const QString&);
     QRect viewport() const;
     QLocalSocket socket_;
-    QTimer watchdog_, poll_;
+    QTimer watchdog_, poll_, resizeTimer_;
+    QSize sentSize_;
     QByteArray incoming_;
     QImage image_;
     QString status_;
+    bool independent_, supportsIndependent_ = false;
     bool ready_ = false;
+    int idlePolls_ = 0;
     unsigned buttons_ = 0;
 };

@@ -43,6 +43,7 @@ static const DWORD      g_threadID = GetCurrentThreadId();
 static WindowsHookResource  g_hkMessage;
 static WindowsHookResource  g_hkKeyboard;
 static WindowsHookResource  g_hkMouse;
+static bool             g_viewerMovedRelayCursor = false;
 static EHookMode        g_mode = kHOOK_DISABLE;
 static UInt32            g_zoneSides = 0;
 static SInt32            g_zoneSize = 0;
@@ -97,6 +98,7 @@ MSWindowsHook::setZone(SInt32 x, SInt32 y, SInt32 w, SInt32 h, SInt32 jumpZoneSi
 void
 MSWindowsHook::setMode(EHookMode mode)
 {
+    if (mode != g_mode) g_viewerMovedRelayCursor = false;
     g_mode = mode;
 }
 
@@ -551,8 +553,22 @@ mouseLLHook(int code, WPARAM wParam, LPARAM lParam)
     if (code == HC_ACTION) {
         // decode the message
         MSLLHOOKSTRUCT* info = reinterpret_cast<MSLLHOOKSTRUCT*>(lParam);
-        if (info->dwExtraInfo == display_wire::windowsInputTag)
+        if (info->dwExtraInfo == display_wire::windowsInputTag) {
+            if (wParam == WM_MOUSEMOVE && g_mode == kHOOK_RELAY_EVENTS)
+                g_viewerMovedRelayCursor = true;
             return CallNextHookEx(g_hkMouse, code, wParam, lParam);
+        }
+        // A viewer click can place the Windows cursor away from the relay's
+        // usual centre. Read the physical displacement before swallowing the
+        // move, so forwarding it to the Mac does not recenter a viewer drag.
+        if (g_viewerMovedRelayCursor && g_mode == kHOOK_RELAY_EVENTS && wParam == WM_MOUSEMOVE) {
+            POINT origin{};
+            if (GetCursorPos(&origin)) {
+                PostThreadMessage(g_threadID, BARRIER_MSG_RELAY_DELTA,
+                                  info->pt.x - origin.x, info->pt.y - origin.y);
+                return 1;
+            }
+        }
         SInt32 x = static_cast<SInt32>(info->pt.x);
         SInt32 y = static_cast<SInt32>(info->pt.y);
         SInt32 w = static_cast<SInt16>(HIWORD(info->mouseData));

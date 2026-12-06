@@ -984,6 +984,12 @@ MSWindowsScreen::onPreDispatchPrimary(HWND,
     case BARRIER_MSG_MOUSE_BUTTON:
         return onMouseButton(wParam, lParam);
 
+    case BARRIER_MSG_RELAY_DELTA:
+        if (!m_isOnScreen && !ignore() && (wParam || lParam))
+            sendEvent(m_events->forIPrimaryScreen().motionOnSecondary(),
+                      MotionInfo::alloc(static_cast<SInt32>(wParam), static_cast<SInt32>(lParam)));
+        return true;
+
     case BARRIER_MSG_MOUSE_MOVE:
         return onMouseMove(static_cast<SInt32>(wParam),
                             static_cast<SInt32>(lParam));

@@ -8,6 +8,8 @@ class WindowsExtendedDisplay {
 public:
     WindowsExtendedDisplay();
     ~WindowsExtendedDisplay();
+    bool routingShape(int& x, int& y, int& w, int& h) const;
+    bool draggingAtViewerEdge(int x, int y, int zone) const;
     std::string open();
     std::string request(const std::string& message);
 private:

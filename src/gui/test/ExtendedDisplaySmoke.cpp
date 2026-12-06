@@ -26,20 +26,46 @@ int main(int argc, char** argv) {
     buffer.open(QIODevice::WriteOnly);
     if (!patch.save(&buffer,"JPEG")) return 2;
     std::string frame = "F";
-    for (int n : {80,40,0,0,80,40}) display_wire::append(frame,n);
+    for (int n : {1920,960,920,460,80,40}) display_wire::append(frame,n);
     frame += jpeg.toStdString();
+    std::string preview = "V";
+    for (int n : {1920,960,80,40}) display_wire::append(preview,n);
+    patch.fill(Qt::blue);
+    QByteArray motion;
+    QBuffer motionBuffer(&motion);
+    motionBuffer.open(QIODevice::WriteOnly);
+    if (!patch.save(&motionBuffer,"JPEG")) return 2;
+    preview += motion.toStdString();
     auto* viewer = new ExtendedDisplayWindow(path,nullptr);
     viewer->resize(400,300);
     viewer->show();
     bool opened=false, rendered=false, pressed=false, released=false, typed=false;
+    bool previewed=false, refined=false, resized=false;
     QTimer timer;
     QObject::connect(&timer,&QTimer::timeout,[&]{
         core.poll([&](const std::string& m){
-            if (m=="O") { opened=true; core.reply(frame); }
+            if (m=="O") { opened=true; core.reply("N"); }
+            else if (m.size()==5 && m[0]=='S') {
+                QSize requested(display_wire::word(m.data()+1), display_wire::word(m.data()+3));
+                if (typed && requested != viewer->size()*viewer->devicePixelRatioF()) { app.exit(7); return; }
+                core.reply("A");
+                if (typed && viewer->width()==500) { resized=true; viewer->close(); }
+            }
+            else if (m=="P" && !previewed) { previewed=true; core.reply(preview); }
+            else if (m=="P" && !refined) {
+                auto pixels = viewer->grab().toImage();
+                if (pixels.pixelColor(pixels.width()/2,pixels.height()/2).blue()>200) {
+                    refined=true;
+                    core.reply(frame);
+                    return;
+                }
+                app.exit(8);
+            }
             else if (m=="P" && !rendered) {
                 auto pixels = viewer->grab().toImage();
                 if (pixels.pixelColor(pixels.width()/2,pixels.height()/2).red()<200 ||
-                    pixels.pixelColor(2,2).red()>25) { app.exit(3); return; }
+                    pixels.pixelColor(2,2).red()>25 ||
+                    pixels.pixelColor(pixels.width()/4,pixels.height()/2).blue()<200) { app.exit(3); return; }
                 rendered=true;
                 QPointF center(200,150);
                 QMouseEvent press(QEvent::MouseButtonPress,center,Qt::LeftButton,Qt::LeftButton,Qt::NoModifier);
@@ -50,20 +76,20 @@ int main(int argc, char** argv) {
                 QApplication::sendEvent(viewer,&key);
                 core.reply("N");
             }
-            else if (m.size()==6 && m[0]=='M') {
+            else if (m.size()==6 && m[0]=='m') {
                 if (std::abs(int(display_wire::word(&m[1]))-32768)>400 ||
                     std::abs(int(display_wire::word(&m[3]))-32768)>400) { app.exit(4); return; }
                 if (m[5]==1) pressed=true;
                 if (m[5]==0 && pressed) released=true;
             }
-            else if (m.size()==3 && m[0]=='T' && display_wire::word(&m[1])=='x') {
+            else if (m.size()==3 && m[0]=='t' && display_wire::word(&m[1])=='x') {
                 typed=true;
-                viewer->close();
+                viewer->resize(500,350);
             }
             else if (m=="C") {
                 std::printf("viewer open=%d rendered=%d click=%d release=%d text=%d close=1\n",
                             opened,rendered,pressed,released,typed);
-                app.exit(opened && rendered && pressed && released && typed ? 0 : 5);
+                app.exit(opened && rendered && pressed && released && typed && resized ? 0 : 5);
             }
         });
     });

@@ -14,6 +14,7 @@ public:
     void reply(const std::string& data);
 private:
     void closeWindow();
+    void flush();
     int listener_ = -1, window_ = -1;
     bool closed_ = false;
     std::string path_, incoming_, outgoing_;

@@ -4,6 +4,7 @@
 #define NOMINMAX
 #endif
 #include "server/WindowsExtendedDisplay.h"
+#include "server/DisplayWindowInput.h"
 #include "barrier/DisplayWire.h"
 #include <windows.h>
 #include <setupapi.h>
@@ -12,6 +13,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cmath>
 #include <condition_variable>
 #include <mutex>
 #include <cwctype>
@@ -100,6 +102,50 @@ bool lookupMonitor(int slot, RECT& bounds, std::wstring& device) {
     }
     return false;
 }
+struct MonitorLayout {
+    std::wstring viewer;
+    RECT others{};
+};
+BOOL CALLBACK collectOtherMonitors(HMONITOR monitor, HDC, LPRECT, LPARAM context) {
+    auto& layout = *reinterpret_cast<MonitorLayout*>(context);
+    MONITORINFOEXW info{};
+    info.cbSize = sizeof(info);
+    if (GetMonitorInfoW(monitor, &info) && layout.viewer != info.szDevice)
+        UnionRect(&layout.others, &layout.others, &info.rcMonitor);
+    return TRUE;
+}
+
+// Choose from modes actually advertised by this monitor. Keep the current
+// mode on a tie so moving a window by a few pixels does not reset the output.
+double modeDistance(int w, int h, int wantedW, int wantedH) {
+    const double x = std::log(double(w) / wantedW);
+    const double y = std::log(double(h) / wantedH);
+    return x*x + y*y + (x-y)*(x-y);
+}
+bool selectMonitorMode(const std::wstring& device, int wantedW, int wantedH) {
+    DEVMODEW current{};
+    current.dmSize = sizeof(current);
+    if (!EnumDisplaySettingsW(device.c_str(), ENUM_CURRENT_SETTINGS, &current)) return false;
+    DWORD w = current.dmPelsWidth, h = current.dmPelsHeight;
+    double best = modeDistance(w, h, wantedW, wantedH);
+    DEVMODEW mode{};
+    mode.dmSize = sizeof(mode);
+    for (DWORD i = 0; best > 0 && EnumDisplaySettingsW(device.c_str(), i, &mode); ++i) {
+        if (!display_wire::validSize(mode.dmPelsWidth, mode.dmPelsHeight) ||
+            mode.dmDisplayOrientation != current.dmDisplayOrientation) continue;
+        double score = modeDistance(mode.dmPelsWidth, mode.dmPelsHeight, wantedW, wantedH);
+        if (score < best) {
+            best = score;
+            w = mode.dmPelsWidth;
+            h = mode.dmPelsHeight;
+        }
+    }
+    if (w == current.dmPelsWidth && h == current.dmPelsHeight) return false;
+    current.dmFields = DM_PELSWIDTH | DM_PELSHEIGHT;
+    current.dmPelsWidth = w;
+    current.dmPelsHeight = h;
+    return ChangeDisplaySettingsExW(device.c_str(), &current, nullptr, 0, nullptr) == DISP_CHANGE_SUCCESSFUL;
+}
 void keyEvent(WORD code, bool down, bool unicode = false) {
     INPUT event{};
     event.type = INPUT_KEYBOARD;
@@ -135,11 +181,20 @@ struct WindowsExtendedDisplay::Impl {
     RECT bounds{};
     std::wstring device;
     bool located = false;
+    RECT routingBounds{}, viewerBounds{};
+    int requestedW = 0, requestedH = 0;
+    int streamW = display_wire::legacyWidth, streamH = display_wire::legacyHeight;
+    Clock::time_point lastModeRequest{}, settleUntil{};
+    DisplayWindowInput directed;
     unsigned buttons = 0;
     std::set<unsigned> keys;
     int width = 0, height = 0, scanRow = 0;
     std::vector<unsigned char> previous;
     std::vector<bool> initialized;
+    std::vector<unsigned char> sample, thumbnail;
+    Clock::time_point lastPreview{};
+    bool adaptive = false;
+    unsigned previewTier = 0;
     void setButtons(unsigned mask) {
         const DWORD down[] = {MOUSEEVENTF_LEFTDOWN,MOUSEEVENTF_RIGHTDOWN,MOUSEEVENTF_MIDDLEDOWN};
         const DWORD up[] = {MOUSEEVENTF_LEFTUP,MOUSEEVENTF_RIGHTUP,MOUSEEVENTF_MIDDLEUP};
@@ -150,6 +205,7 @@ struct WindowsExtendedDisplay::Impl {
         buttons = mask;
     }
     void release() {
+        directed.release();
         setButtons(0);
         for (auto key : keys) keyEvent(key, false);
         keys.clear();
@@ -170,6 +226,7 @@ struct WindowsExtendedDisplay::Impl {
     std::string pollFrame();
     void captureLoop();
     std::string frame();
+    std::string preview(unsigned char* pixels);
     std::string encode(unsigned char* pixels);
 };
 WindowsExtendedDisplay::WindowsExtendedDisplay() : impl_(new Impl) {}
@@ -181,6 +238,9 @@ std::string WindowsExtendedDisplay::open() {
     if (s.driver == INVALID_HANDLE_VALUE) return "EInstall the standalone Parsec Virtual Display Driver on Windows, then reopen this window.";
     Gdiplus::GdiplusStartupInput init;
     if (Gdiplus::GdiplusStartup(&s.gdiplus, &init, nullptr) != Gdiplus::Ok) return "EWindows JPEG encoder initialization failed.";
+    MonitorLayout layout;
+    EnumDisplayMonitors(nullptr, nullptr, collectOtherMonitors, reinterpret_cast<LPARAM>(&layout));
+    s.routingBounds = layout.others;
     s.slot = driverCommand(s.driver, addMonitor);
     if (s.slot < 0) return "EWindows could not create the virtual monitor.";
     s.running = true;
@@ -197,17 +257,40 @@ std::string WindowsExtendedDisplay::open() {
 // GDI readback and JPEG encoding can take several audio packet periods.
 // Keep one requested update in flight and leave the Barrier event loop free.
 void WindowsExtendedDisplay::Impl::captureLoop() {
+    int appliedW = 0, appliedH = 0;
     std::unique_lock<std::mutex> lock(captureMutex);
     while (running) {
         captureWake.wait(lock,[this]{return !running || captureRequested;});
         if (!running) break;
+        const int wantedW = requestedW, wantedH = requestedH;
         lock.unlock();
         std::string packet;
-        if (!interactiveDesktop()) packet = "EThe Windows desktop is locked.";
+        if (Clock::now() < nextFrame) packet = adaptive ? "B" : "N";
+        else if (!interactiveDesktop()) packet = "EThe Windows desktop is locked.";
         else if (lookupMonitor(slot,bounds,device)) {
             located = true;
-            packet = frame();
-        } else if (!located && Clock::now()-opened < std::chrono::seconds(10)) packet = "N";
+            MonitorLayout layout{device, {}};
+            EnumDisplayMonitors(nullptr, nullptr, collectOtherMonitors, reinterpret_cast<LPARAM>(&layout));
+            {
+                std::lock_guard<std::mutex> guard(captureMutex);
+                viewerBounds = bounds;
+                if (!IsRectEmpty(&layout.others)) routingBounds = layout.others;
+            }
+            const auto now = Clock::now();
+            if (wantedW && wantedH && (wantedW != appliedW || wantedH != appliedH) &&
+                now - lastModeRequest >= std::chrono::milliseconds(650)) {
+                adaptive = true;
+                appliedW = streamW = wantedW;
+                appliedH = streamH = wantedH;
+                lastModeRequest = now;
+                if (selectMonitorMode(device, wantedW, wantedH)) {
+                    settleUntil = now + std::chrono::seconds(3);
+                    packet = "B";
+                }
+            }
+            if (packet.empty()) packet = frame();
+        } else if ((!located && Clock::now()-opened < std::chrono::seconds(10)) ||
+                   Clock::now() < settleUntil) packet = "N";
         else packet = "EThe virtual monitor is unavailable or cloned. Select Extend in Windows display settings.";
         lock.lock();
         completed = std::move(packet);
@@ -226,17 +309,18 @@ std::string WindowsExtendedDisplay::Impl::pollFrame() {
 }
 std::string WindowsExtendedDisplay::Impl::frame() {
     const auto now = Clock::now();
-    if (now < nextFrame) return "N";
-    nextFrame = now + std::chrono::milliseconds(65);
+    if (now < nextFrame) return adaptive ? "B" : "N";
+    nextFrame = now + std::chrono::milliseconds(adaptive ? 32 : 65);
     credit = std::min<double>(display_wire::max_update, credit +
         std::chrono::duration<double>(now - creditTime).count() * display_wire::bytes_per_second);
     creditTime = now;
     if (credit < 1024) return "N";
     const int sw = bounds.right - bounds.left, sh = bounds.bottom - bounds.top;
-    double scale = std::min(1., std::min(double(display_wire::width)/sw, double(display_wire::height)/sh));
+    double scale = std::min(1., std::min(double(streamW)/sw, double(streamH)/sh));
     int w = std::max(1, int(sw*scale)), h = std::max(1, int(sh*scale));
     if (w != width || h != height) {
         width = w; height = h; scanRow = 0;
+        sample.clear();
         previous.assign(w*h*4, 0);
         initialized.assign(h, false);
     }
@@ -259,7 +343,9 @@ std::string WindowsExtendedDisplay::Impl::frame() {
         SetBrushOrgEx(dest, 0, 0, nullptr);
         if (StretchBlt(dest, 0, 0, width, height, source, 0, 0, sw, sh, SRCCOPY | CAPTUREBLT)) {
             GdiFlush();
-            result = encode(static_cast<unsigned char*>(pixels));
+            auto* rgb = static_cast<unsigned char*>(pixels);
+            result = adaptive ? preview(rgb) : std::string();
+            if (result.empty()) result = encode(rgb);
         }
         SelectObject(dest, old);
     }
@@ -267,6 +353,79 @@ std::string WindowsExtendedDisplay::Impl::frame() {
     if (dest) DeleteDC(dest);
     DeleteDC(source);
     return result;
+}
+namespace {
+std::string jpeg(unsigned char* pixels, int w, int h, int stride, ULONG quality) {
+    Gdiplus::Bitmap bitmap(w, h, stride, PixelFormat32bppRGB, pixels);
+    IStream* stream = nullptr;
+    if (FAILED(CreateStreamOnHGlobal(nullptr, TRUE, &stream))) return {};
+    Gdiplus::EncoderParameters params{};
+    params.Count = 1;
+    params.Parameter[0] = {Gdiplus::EncoderQuality, 1, Gdiplus::EncoderParameterValueTypeLong, &quality};
+    STATSTG stat{};
+    HGLOBAL memory = nullptr;
+    std::string data;
+    if (bitmap.Save(stream, &jpegEncoder, &params) == Gdiplus::Ok &&
+        SUCCEEDED(stream->Stat(&stat, STATFLAG_NONAME)) && stat.cbSize.QuadPart > 0 &&
+        stat.cbSize.QuadPart <= display_wire::max_update && SUCCEEDED(GetHGlobalFromStream(stream, &memory))) {
+        if (auto* bytes = static_cast<const char*>(GlobalLock(memory))) {
+            data.assign(bytes, static_cast<size_t>(stat.cbSize.QuadPart));
+            GlobalUnlock(memory);
+        }
+    }
+    stream->Release();
+    return data;
+}
+}
+// Compare a spatial sample with the last transmitted view. During scrolling
+// send one complete view. Restore native-resolution regions once motion stops.
+std::string WindowsExtendedDisplay::Impl::preview(unsigned char* pixels) {
+    std::vector<unsigned char> current;
+    current.reserve(32 * 24 * 3);
+    unsigned changed = 0;
+    for (int row = 0; row < 24; ++row) {
+        for (int col = 0; col < 32; ++col) {
+            const auto* p = pixels + 4*((height*(2*row+1)/48)*width + width*(2*col+1)/64);
+            const auto i = current.size();
+            current.insert(current.end(), p, p+3);
+            if (!sample.empty() && (std::abs(int(sample[i])-p[0]) +
+                std::abs(int(sample[i+1])-p[1]) + std::abs(int(sample[i+2])-p[2])) > 48) ++changed;
+        }
+    }
+    const auto now = Clock::now();
+    if (!sample.empty() && changed < 30) {
+        if (now-lastPreview < std::chrono::milliseconds(110)) return "B";
+        sample.swap(current);
+        return {};
+    }
+    // Aim for 20 motion updates per second within the common byte budget.
+    // Reduce spatial detail when a busy scene costs too much to encode.
+    constexpr int edges[] = {640, 448, 320, 224, 160};
+    for (unsigned tier = previewTier; tier < sizeof(edges)/sizeof(edges[0]); ++tier) {
+        const int edge = edges[tier];
+        const double scale = std::min(1., double(edge)/std::max(width,height));
+        const int w = std::max(1, int(width*scale)), h = std::max(1, int(height*scale));
+        thumbnail.resize(w*h*4);
+        for (int y = 0; y < h; ++y) {
+            const auto* line = pixels + (y*height/h)*width*4;
+            for (int x = 0; x < w; ++x)
+                std::memcpy(&thumbnail[(y*w+x)*4], line+(x*width/w)*4, 4);
+        }
+        auto data = jpeg(thumbnail.data(), w, h, w*4, 50);
+        if (data.empty() || data.size()+9 > display_wire::bytes_per_second/20) continue;
+        previewTier = tier && data.size() < display_wire::bytes_per_second/45 ? tier-1 : tier;
+        if (data.size()+9 > credit) return "B";
+        std::string result = "V";
+        for (int n : {width,height,w,h}) display_wire::append(result,n);
+        result += data;
+        credit -= result.size();
+        lastPreview = now;
+        sample.swap(current);
+        std::fill(initialized.begin(), initialized.end(), false);
+        scanRow = 0;
+        return result;
+    }
+    return {};
 }
 std::string WindowsExtendedDisplay::Impl::encode(unsigned char* pixels) {
     const int stride = width * 4;
@@ -291,33 +450,12 @@ std::string WindowsExtendedDisplay::Impl::encode(unsigned char* pixels) {
     rows = last - y + 1;
     const int w = right-left+1;
     for (; rows > 0; rows /= 2) {
-        Gdiplus::Bitmap patch(w, rows, stride, PixelFormat32bppRGB, pixels+y*stride+4*left);
-        IStream* stream = nullptr;
-        if (FAILED(CreateStreamOnHGlobal(nullptr, TRUE, &stream))) return "EJPEG buffer allocation failed.";
-        ULONG quality = 65;
-        Gdiplus::EncoderParameters params{};
-        params.Count = 1;
-        params.Parameter[0] = {Gdiplus::EncoderQuality, 1, Gdiplus::EncoderParameterValueTypeLong, &quality};
-        STATSTG stat{};
-        bool ok = patch.Save(stream, &jpegEncoder, &params) == Gdiplus::Ok &&
-                  SUCCEEDED(stream->Stat(&stat, STATFLAG_NONAME));
-        std::string result;
-        const auto bytes = stat.cbSize.QuadPart;
-        if (ok && bytes > 0 && bytes + 13 <= display_wire::max_update) {
-            if (bytes + 13 > credit) { stream->Release(); return "N"; }
-            HGLOBAL memory = nullptr;
-            if (SUCCEEDED(GetHGlobalFromStream(stream, &memory))) {
-                if (auto* data = static_cast<const char*>(GlobalLock(memory))) {
-                    result = "F";
-                    for (int n : {width,height,left,y,w,rows}) display_wire::append(result,n);
-                    result.append(data, static_cast<size_t>(bytes));
-                    GlobalUnlock(memory);
-                }
-            }
-        }
-        stream->Release();
-        if (!ok) return "EWindows failed to encode the display.";
-        if (result.empty()) continue;
+        auto data = jpeg(pixels+y*stride+4*left, w, rows, stride, 65);
+        if (data.empty() || data.size()+13 > display_wire::max_update) continue;
+        if (data.size()+13 > credit) return "N";
+        std::string result = "F";
+        for (int n : {width,height,left,y,w,rows}) display_wire::append(result,n);
+        result += data;
         for (int row = y; row < y+rows; ++row) {
             std::memcpy(previous.data()+row*stride, pixels+row*stride, stride);
             initialized[row] = true;
@@ -328,14 +466,44 @@ std::string WindowsExtendedDisplay::Impl::encode(unsigned char* pixels) {
     }
     return "N";
 }
+bool WindowsExtendedDisplay::routingShape(int& x, int& y, int& w, int& h) const {
+    std::lock_guard<std::mutex> lock(impl_->captureMutex);
+    const RECT& r = impl_->routingBounds;
+    if (IsRectEmpty(&r)) return false;
+    x = r.left; y = r.top; w = r.right-r.left; h = r.bottom-r.top;
+    return true;
+}
+
+bool WindowsExtendedDisplay::draggingAtViewerEdge(int x, int y, int zone) const {
+    if (!(GetAsyncKeyState(VK_LBUTTON) & 0x8000)) return false;
+    std::lock_guard<std::mutex> lock(impl_->captureMutex);
+    RECT r = impl_->viewerBounds;
+    if (IsRectEmpty(&r)) return false;
+    InflateRect(&r, zone, zone);
+    return PtInRect(&r, POINT{x,y});
+}
 std::string WindowsExtendedDisplay::request(const std::string& m) {
     auto& s = *impl_;
+    if (m.size() == 5 && m[0] == 'S') {
+        int w = display_wire::word(&m[1]), h = display_wire::word(&m[3]);
+        if (display_wire::validSize(w,h)) {
+            std::lock_guard<std::mutex> lock(s.captureMutex);
+            s.requestedW = w;
+            s.requestedH = h;
+            return "A";
+        }
+        return {};
+    }
     if (m == "R") { s.release(); return {}; }
     if (m == "P") return s.pollFrame();
     if (!interactiveDesktop()) return "EThe Windows desktop is locked.";
     RECT bounds{};
     std::wstring device;
     if (!lookupMonitor(s.slot, bounds, device)) return {};
+    if (m[0] == 'm' || m[0] == 'k' || m[0] == 't' || m[0] == 'w') {
+        s.directed.dispatch(m, bounds);
+        return {};
+    }
     if (m[0] == 'M' && m.size() == 6) {
         int x = bounds.left + (static_cast<long long>(display_wire::word(&m[1]))*(bounds.right-bounds.left-1))/65535;
         int y = bounds.top + (static_cast<long long>(display_wire::word(&m[3]))*(bounds.bottom-bounds.top-1))/65535;

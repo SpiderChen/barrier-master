@@ -225,7 +225,7 @@ Client::handshakeComplete()
     if (const char* path = std::getenv("BARRIER_DISPLAY_SOCKET")) {
         displaySocket_.reset(new DisplayLocalSocket());
         if (displaySocket_->listenAt(path)) {
-            displayTimer_ = m_events->newTimer(0.02, nullptr);
+            displayTimer_ = m_events->newTimer(0.01, nullptr);
             m_events->adoptHandler(Event::kTimer, displayTimer_,
                 new TMethodEventJob<Client>(this, &Client::pollDisplay));
         } else displaySocket_.reset();

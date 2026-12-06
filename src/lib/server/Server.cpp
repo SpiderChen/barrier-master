@@ -399,13 +399,9 @@ std::string Server::extendedDisplayRequest(BaseClientProxy* client, const std::s
         std::unique_ptr<WindowsExtendedDisplay> display(new WindowsExtendedDisplay());
         const auto status = display->open();
         if (status != "N") return status;
+        draggingIntoViewer_ = false;
         displayOwner_ = client;
         extendedDisplay_ = std::move(display);
-        if (m_active == client) {
-            SInt32 x, y;
-            m_primaryClient->getCursorCenter(x,y);
-            switchScreen(m_primaryClient,x,y,false);
-        }
         return status;
     }
     if (client != displayOwner_) return {};
@@ -569,7 +565,6 @@ Server::switchScreen(BaseClientProxy* dst,
 				SInt32 x, SInt32 y, bool forScreensaver)
 {
 	assert(dst != NULL);
-	if (dst == displayOwner_) return;
 
 #ifndef NDEBUG
 	{
@@ -662,12 +657,22 @@ Server::jumpToScreen(BaseClientProxy* newScreen)
 	switchScreen(newScreen, x, y, false);
 }
 
+void Server::routingShape(BaseClientProxy* client, SInt32& x, SInt32& y,
+                          SInt32& w, SInt32& h) const
+{
+#ifdef _WIN32
+    if (client == m_primaryClient && extendedDisplay_ && extendedDisplay_->routingShape(x,y,w,h))
+        return;
+#endif
+    client->getShape(x,y,w,h);
+}
+
 float
 Server::mapToFraction(BaseClientProxy* client,
 				EDirection dir, SInt32 x, SInt32 y) const
 {
 	SInt32 sx, sy, sw, sh;
-	client->getShape(sx, sy, sw, sh);
+	routingShape(client, sx, sy, sw, sh);
 	switch (dir) {
 	case kLeft:
 	case kRight:
@@ -689,7 +694,7 @@ Server::mapToPixel(BaseClientProxy* client,
 				EDirection dir, float f, SInt32& x, SInt32& y) const
 {
 	SInt32 sx, sy, sw, sh;
-	client->getShape(sx, sy, sw, sh);
+	routingShape(client, sx, sy, sw, sh);
 	switch (dir) {
 	case kLeft:
 	case kRight:
@@ -780,7 +785,7 @@ Server::mapToNeighbor(BaseClientProxy* src,
 	// get the source screen's size
 	SInt32 dx, dy, dw, dh;
 	BaseClientProxy* lastGoodScreen = src;
-	lastGoodScreen->getShape(dx, dy, dw, dh);
+	routingShape(lastGoodScreen, dx, dy, dw, dh);
 
 	// find destination screen, adjusting x or y (but not both).  the
 	// searches are done in a sort of canonical screen space where
@@ -792,7 +797,7 @@ Server::mapToNeighbor(BaseClientProxy* src,
 		x -= dx;
 		while (dst != NULL) {
 			lastGoodScreen = dst;
-			lastGoodScreen->getShape(dx, dy, dw, dh);
+			routingShape(lastGoodScreen, dx, dy, dw, dh);
 			x += dw;
 			if (x >= 0) {
 				break;
@@ -809,7 +814,7 @@ Server::mapToNeighbor(BaseClientProxy* src,
 		while (dst != NULL) {
 			x -= dw;
 			lastGoodScreen = dst;
-			lastGoodScreen->getShape(dx, dy, dw, dh);
+			routingShape(lastGoodScreen, dx, dy, dw, dh);
 			if (x < dw) {
 				break;
 			}
@@ -824,7 +829,7 @@ Server::mapToNeighbor(BaseClientProxy* src,
 		y -= dy;
 		while (dst != NULL) {
 			lastGoodScreen = dst;
-			lastGoodScreen->getShape(dx, dy, dw, dh);
+			routingShape(lastGoodScreen, dx, dy, dw, dh);
 			y += dh;
 			if (y >= 0) {
 				break;
@@ -841,7 +846,7 @@ Server::mapToNeighbor(BaseClientProxy* src,
 		while (dst != NULL) {
 			y -= dh;
 			lastGoodScreen = dst;
-			lastGoodScreen->getShape(dx, dy, dw, dh);
+			routingShape(lastGoodScreen, dx, dy, dw, dh);
 			if (y < dh) {
 				break;
 			}
@@ -881,7 +886,7 @@ Server::avoidJumpZone(BaseClientProxy* dst,
 
     const std::string dstName(getName(dst));
 	SInt32 dx, dy, dw, dh;
-	dst->getShape(dx, dy, dw, dh);
+	routingShape(dst, dx, dy, dw, dh);
 	float t = mapToFraction(dst, dir, x, y);
 	SInt32 z = getJumpZoneSize(dst);
 
@@ -925,8 +930,8 @@ Server::isSwitchOkay(BaseClientProxy* newScreen,
 {
 	LOG((CLOG_DEBUG1 "try to leave \"%s\" on %s", getName(m_active).c_str(), Config::dirName(dir)));
 
-	// The viewer is a local Windows monitor for the lifetime of the lease.
-	if (newScreen == NULL || newScreen == displayOwner_) {
+	// The viewer connection can also be a normal keyboard and mouse destination.
+	if (newScreen == NULL) {
 		// there's no neighbor.  we don't want to switch and we don't
 		// want to try to switch later.
 		LOG((CLOG_DEBUG1 "no neighbor %s", Config::dirName(dir)));
@@ -1058,7 +1063,7 @@ Server::armSwitchTwoTap(SInt32 x, SInt32 y)
 			// still time for a double tap.  see if we left the tap
 			// zone and, if so, arm the two tap.
 			SInt32 ax, ay, aw, ah;
-			m_active->getShape(ax, ay, aw, ah);
+			routingShape(m_active, ax, ay, aw, ah);
 			SInt32 tapZone = m_primaryClient->getJumpZoneSize();
 			if (tapZone < m_switchTwoTapZone) {
 				tapZone = m_switchTwoTapZone;
@@ -1148,7 +1153,7 @@ Server::getCorner(BaseClientProxy* client,
 
 	// get client screen shape
 	SInt32 ax, ay, aw, ah;
-	client->getShape(ax, ay, aw, ah);
+	routingShape(client, ax, ay, aw, ah);
 
 	// check for x,y on the left or right
 	SInt32 xSide;
@@ -1203,7 +1208,7 @@ Server::stopRelativeMoves()
 	if (m_relativeMoves && m_active != m_primaryClient) {
 		// warp to the center of the active client so we know where we are
 		SInt32 ax, ay, aw, ah;
-		m_active->getShape(ax, ay, aw, ah);
+		routingShape(m_active, ax, ay, aw, ah);
 		m_x       = ax + (aw >> 1);
 		m_y       = ay + (ah >> 1);
 		m_xDelta  = 0;
@@ -1741,7 +1746,7 @@ Server::onScreensaver(bool activated)
 			// check position
 			BaseClientProxy* screen = m_activeSaver;
 			SInt32 x, y, w, h;
-			screen->getShape(x, y, w, h);
+			routingShape(screen, x, y, w, h);
 			SInt32 zoneSize = getJumpZoneSize(screen);
 			if (m_xSaver < x + zoneSize) {
 				m_xSaver = x + zoneSize;
@@ -1902,10 +1907,31 @@ Server::onMouseMovePrimary(SInt32 x, SInt32 y)
 
 	// get screen shape
 	SInt32 ax, ay, aw, ah;
-	m_active->getShape(ax, ay, aw, ah);
+	routingShape(m_active, ax, ay, aw, ah);
 	SInt32 zoneSize = getJumpZoneSize(m_active);
 
-	// clamp position to screen
+	// A window drag into the native virtual desktop must keep its local
+    // pointer until it returns to the physical screens.
+#ifdef _WIN32
+    if (extendedDisplay_) {
+        const bool outside = x < ax || y < ay || x >= ax+aw || y >= ay+ah;
+        if (extendedDisplay_->draggingAtViewerEdge(x,y,zoneSize)) {
+            draggingIntoViewer_ = true;
+            noSwitch(x,y);
+            return false;
+        }
+        if (draggingIntoViewer_ && outside) {
+            noSwitch(x,y);
+            return false;
+        }
+        draggingIntoViewer_ = false;
+        // When crossing an internal seam Windows can report several pixels
+        // beyond the physical edge in one event. Route via that edge.
+        x = (std::max)(ax,(std::min)(x, ax+aw-1));
+        y = (std::max)(ay,(std::min)(y, ay+ah-1));
+    }
+#endif
+    // clamp position to screen
 	SInt32 xc = x, yc = y;
 	if (xc < ax + zoneSize) {
 		xc = ax;
@@ -2072,7 +2098,7 @@ Server::onMouseMoveSecondary(SInt32 dx, SInt32 dy)
 
 	// get screen shape
 	SInt32 ax, ay, aw, ah;
-	m_active->getShape(ax, ay, aw, ah);
+	routingShape(m_active, ax, ay, aw, ah);
 
 	// find direction of neighbor and get the neighbor
 	bool jump = true;

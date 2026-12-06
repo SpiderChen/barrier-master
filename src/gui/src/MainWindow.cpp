@@ -50,6 +50,7 @@
 #if defined(Q_OS_MAC)
 #include <ApplicationServices/ApplicationServices.h>
 #include "ExtendedDisplayWindow.h"
+#include <QCheckBox>
 #endif
 
 #if defined(Q_OS_WIN)
@@ -139,13 +140,21 @@ MainWindow::MainWindow(QSettings& settings, AppConfig& appConfig) :
     setWindowIcon(QIcon(barrierLargeIcon));
 #ifdef Q_OS_MAC
     auto* displayButton = new QPushButton(tr("Open Windows extended display"),m_pGroupClient);
+    auto* independent = new QCheckBox(tr("Control the extended display independently"), m_pGroupClient);
+    independent->setChecked(true);
+    independent->setToolTip(tr("Direct clicks and typing to the selected Windows app. Turn off for apps that require the shared Windows cursor."));
+    formLayout_3->addRow(independent);
     formLayout_3->addRow(displayButton);
-    connect(displayButton, &QPushButton::clicked, this, [this] {
+    connect(displayButton, &QPushButton::clicked, this, [this, independent] {
         if (barrierState() != barrierConnected && barrierState() != barrierTransfering) {
             QMessageBox::information(this, tr("Windows extended display"), tr("Connect Barrier to the Windows host first."));
             return;
         }
-        if (!displayWindow_) displayWindow_ = new ExtendedDisplayWindow(displayDirectory_.filePath("viewer"),this);
+        if (!displayWindow_) {
+            displayWindow_ = new ExtendedDisplayWindow(displayDirectory_.filePath("viewer"), this, independent->isChecked());
+            independent->setEnabled(false);
+            connect(displayWindow_.data(), &QObject::destroyed, independent, [independent]{ independent->setEnabled(true); });
+        }
         displayWindow_->showNormal();
         displayWindow_->raise();
         displayWindow_->activateWindow();
