@@ -30,5 +30,11 @@ inline bool validSize(unsigned w, unsigned h) {
            (w <= maxShortEdge || h <= maxShortEdge);
 }
 constexpr int bytes_per_second = 125000;
-constexpr unsigned max_update = 32768;
+constexpr unsigned max_update = 32768; // Receive limit for existing peers.
+// An image must leave room for audio and input on the same ordered TLS stream.
+constexpr unsigned imageBurstBytes = 6144;
+constexpr unsigned imageQueueWatermark = 1024;
+inline bool imageMayQueue(unsigned queuedBytes) {
+    return queuedBytes <= imageQueueWatermark;
+}
 }

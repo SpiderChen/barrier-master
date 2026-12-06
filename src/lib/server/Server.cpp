@@ -96,14 +96,17 @@ getQueuedOutputBytes(barrier::IStream* stream)
 }
 
 static bool
-isRealtimeAudioBackedUp(BaseClientProxy* client, UInt8 mark, size_t dataSize)
+isRealtimeAudioBackedUp(BaseClientProxy* client, UInt8 mark, size_t dataSize, bool sharingDisplay)
 {
 	if (mark != kDataChunk || client == NULL || dataSize == 0) {
 		return false;
 	}
 
 	const UInt32 queuedBytes = getQueuedOutputBytes(client->getStream());
-	const size_t maxQueuedBytes = dataSize * kMaxRealtimeAudioQueuedChunks;
+	// The queue also includes the most recent picture and TLS framing.
+    const size_t pictureAllowance = sharingDisplay ?
+        display_wire::imageBurstBytes + display_wire::imageQueueWatermark + 64 : 0;
+    const size_t maxQueuedBytes = dataSize * kMaxRealtimeAudioQueuedChunks + pictureAllowance;
 	return queuedBytes >= maxQueuedBytes;
 }
 
@@ -412,6 +415,10 @@ std::string Server::extendedDisplayRequest(BaseClientProxy* client, UInt32 id, c
     auto it = displays_.find(id);
     if (it == displays_.end()) return {};
     if (request == "L") return "L";
+    // Leave a completed image in its capture worker until the stream has room.
+    // Discarding an encoded region here would break later incremental updates.
+    if (request == "P" && !display_wire::imageMayQueue(getQueuedOutputBytes(client->getStream())))
+        return "N";
     std::string reply;
     if (request != "C") {
         reply = it->second->request(request);
@@ -2810,7 +2817,7 @@ Server::sendAudioChunkToClient(BaseClientProxy* client, UInt8 mark,
 	if (client == NULL || client == m_primaryClient) {
 		return false;
 	}
-	if (isRealtimeAudioBackedUp(client, mark, dataSize)) {
+	if (isRealtimeAudioBackedUp(client, mark, dataSize, client == displayOwner_)) {
 		LOG((CLOG_DEBUG2 "dropping stale server audio chunk for client \"%s\"",
 			 getName(client).c_str()));
 		return true;

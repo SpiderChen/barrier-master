@@ -885,6 +885,7 @@ public:
         m_queueNeedsPause(false),
         m_running(false),
         m_queuedBuffers(0),
+        m_prebufferTarget(kPlaybackPrebufferBuffers),
         m_lastQueueProgressTime(0.0)
     {
     }
@@ -939,6 +940,7 @@ public:
         {
             std::lock_guard<std::mutex> lock(m_mutex);
             m_queue = queue;
+            m_prebufferTarget = kPlaybackPrebufferBuffers;
             m_queueStarted = false;
             m_queueNeedsPause = false;
             m_running = true;
@@ -1021,7 +1023,7 @@ public:
                     return false;
                 }
 
-                if (!m_queueStarted && m_queuedBuffers >= kPlaybackPrebufferBuffers) {
+                if (!m_queueStarted && m_queuedBuffers >= m_prebufferTarget) {
                     status = AudioQueueStart(m_queue, NULL);
                     if (status != noErr) {
                         LOG((CLOG_ERR "client audio playback failed: AudioQueueStart failed %i",
@@ -1098,6 +1100,9 @@ private:
         if (m_queueStarted && m_queuedBuffers == 0) {
             m_queueStarted = false;
             m_queueNeedsPause = true;
+            // Incoming blocks represent 20 ms. After a drain, add 40 ms of
+            // runway for the next burst without increasing network bandwidth.
+            m_prebufferTarget = std::min<size_t>(14, m_prebufferTarget + 2);
         }
     }
 
@@ -1112,6 +1117,7 @@ private:
     bool m_queueNeedsPause;
     bool m_running;
     size_t m_queuedBuffers;
+    size_t m_prebufferTarget;
     double m_lastQueueProgressTime;
     mutable std::mutex m_mutex;
 };

@@ -109,7 +109,7 @@ public:
     bool consume(size_t bytes) {
         std::lock_guard<std::mutex> lock(mutex_);
         const auto now = Clock::now();
-        credit_ = std::min<double>(display_wire::max_update, credit_ +
+        credit_ = std::min<double>(display_wire::imageBurstBytes, credit_ +
             std::chrono::duration<double>(now - updated_).count() * display_wire::bytes_per_second);
         updated_ = now;
         if (bytes > credit_) return false;
@@ -118,7 +118,7 @@ public:
     }
 private:
     std::mutex mutex_;
-    double credit_ = display_wire::max_update;
+    double credit_ = display_wire::imageBurstBytes;
     Clock::time_point updated_ = Clock::now();
 };
 ImageBudget imageBudget;
@@ -433,7 +433,7 @@ std::string WindowsExtendedDisplay::Impl::preview(unsigned char* pixels) {
                 std::memcpy(&thumbnail[(y*w+x)*4], line+(x*width/w)*4, 4);
         }
         auto data = jpeg(thumbnail.data(), w, h, w*4, 50);
-        if (data.empty() || data.size()+9 > display_wire::bytes_per_second/20) continue;
+        if (data.empty() || data.size()+9 > display_wire::imageBurstBytes) continue;
         previewTier = tier && data.size() < display_wire::bytes_per_second/45 ? tier-1 : tier;
         if (!imageBudget.consume(data.size()+9)) return "B";
         std::string result = "V";
@@ -471,7 +471,9 @@ std::string WindowsExtendedDisplay::Impl::encode(unsigned char* pixels) {
     const int w = right-left+1;
     for (; rows > 0; rows /= 2) {
         auto data = jpeg(pixels+y*stride+4*left, w, rows, stride, 65);
-        if (data.empty() || data.size()+13 > display_wire::max_update) continue;
+        if (rows == 1 && !data.empty() && data.size()+13 > display_wire::imageBurstBytes)
+            data = jpeg(pixels+y*stride+4*left, w, rows, stride, 25);
+        if (data.empty() || data.size()+13 > display_wire::imageBurstBytes) continue;
         if (!imageBudget.consume(data.size()+13)) return "N";
         std::string result = "F";
         for (int n : {width,height,left,y,w,rows}) display_wire::append(result,n);
