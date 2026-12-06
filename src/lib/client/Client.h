@@ -104,7 +104,7 @@ public:
     void                audioChunkReceived(UInt8 mark, const std::string& data);
 
     void compressedAudioReceived(const std::string& data);
-    void extendedDisplayReply(const std::string& data);
+    void extendedDisplayReply(UInt32 windowId, const std::string& data);
 
     //! Received copied file information
     void                fileClipboardReceived(UInt32 fileNum, std::string data);
@@ -255,6 +255,7 @@ private:
     bool                m_hasAudioFormat;
     double              m_lastAudioChunkTime;
 #ifndef _WIN32
+    UInt32 displayWindowId_ = 0;
     std::unique_ptr<DisplayLocalSocket> displaySocket_;
     EventQueueTimer* displayTimer_ = nullptr;
     void pollDisplay(const Event&, void*);

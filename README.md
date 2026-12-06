@@ -61,6 +61,15 @@ You should now be able to move the mouse between all the screens as if they were
 
 Note that if the keyboard's Scroll Lock is active then this will prevent the mouse from switching screens.
 
+
+### Use a Mac window as a Windows extended display
+
+Install the [standalone Parsec Virtual Display Driver for Windows](https://builds.parsec.app/vdd/parsec-vdd-0.45.0.0.exe) on the Windows host. Both computers need a Barrier build with protocol 1.8. In the Windows Barrier settings, select **Allow trusted clients to open a Windows extended display** and apply the change. This enables TLS and client certificate verification. Connect the Mac as a configured Barrier client and confirm the fingerprints on first pairing.
+
+On the Mac, click **Open Windows extended display**. Drag a Windows application onto the new monitor, then click or type inside the Mac window. Closing the window or losing the Barrier connection removes the virtual monitor. Windows and macOS use a single Windows desktop pointer and keyboard focus. If Windows has saved a cloned layout, select **Extend** for the virtual monitor in Windows Display settings.
+
+The preview scales to at most 1280 × 720. The host sends changed JPEG regions within a 1 Mbit/s image budget, with bursts of up to 32 KiB. An unchanged image needs only poll and status messages. Audio uses the existing audio settings. Between two protocol 1.8 peers, 20 ms audio blocks use approximately 66, 258 or 386 kbit/s of encoded payload (low, medium or high). Silent blocks use one byte each. Transport overhead is additional. Older clients continue to receive PCM.
+
 ### Contact & support
 
 Please be aware that the *only* way to draw our attention to a bug is to create a new issue in [the issue tracker](https://github.com/debauchee/barrier/issues). Write a clear, concise, detailed report and you will get a clear, concise, detailed response. Priority is always given to issues that affect a wider range of users.

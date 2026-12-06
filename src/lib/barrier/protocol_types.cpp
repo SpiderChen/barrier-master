@@ -54,4 +54,4 @@ const char*                kMsgEBusy             = "EBSY";
 const char*                kMsgEUnknown        = "EUNK";
 const char*                kMsgEBad            = "EBAD";
 const char* kMsgDCompressedAudio = "DADP%s";
-const char* kMsgDExtendedDisplay = "DXDP%s";
+const char* kMsgDExtendedDisplay = "DXDP%4i%s";

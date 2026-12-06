@@ -129,7 +129,7 @@ void ExtendedDisplayWindow::receive() {
             painter.drawImage(patch.topLeft(),region);
             ready_ = true;
             update();
-        } else if (p != "N") { fail(tr("Invalid extended display update.")); return; }
+        } else if (p != "N" && p != "B") { fail(tr("Invalid extended display update.")); return; }
         poll_.start(isMinimized() ? 800 : (p == "N" && ready_ ? 140 : 25));
     }
 }

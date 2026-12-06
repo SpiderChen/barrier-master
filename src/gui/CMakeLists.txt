@@ -183,3 +183,9 @@ if (BARRIER_BUILD_TESTS)
     target_include_directories(guiunittests PUBLIC ../../ext)
     target_link_libraries(guiunittests gtest gmock Qt5::Core Qt5::Widgets Qt5::Network ${libs})
 endif()
+
+if (APPLE)
+    add_executable(extended_display_smoke EXCLUDE_FROM_ALL
+        test/ExtendedDisplaySmoke.cpp src/ExtendedDisplayWindow.cpp ../lib/client/DisplayLocalSocket.cpp)
+    target_link_libraries(extended_display_smoke Qt5::Widgets Qt5::Network)
+endif()

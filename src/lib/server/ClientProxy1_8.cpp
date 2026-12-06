@@ -27,10 +27,11 @@ bool ClientProxy1_8::parseMessage(const UInt8* code)
 {
     if (std::memcmp(code, kMsgDExtendedDisplay, 4) != 0)
         return ClientProxy1_7::parseMessage(code);
+    UInt32 windowId;
     std::string request;
-    if (!ProtocolUtil::readf(getStream(), kMsgDExtendedDisplay + 4, &request) ||
+    if (!ProtocolUtil::readf(getStream(), kMsgDExtendedDisplay + 4, &windowId, &request) ||
         request.empty() || request.size() > 128) return false;
     const auto reply = getServer()->extendedDisplayRequest(this, request);
-    if (!reply.empty()) ProtocolUtil::writef(getStream(), kMsgDExtendedDisplay, &reply);
+    if (!reply.empty()) ProtocolUtil::writef(getStream(), kMsgDExtendedDisplay, windowId, &reply);
     return true;
 }

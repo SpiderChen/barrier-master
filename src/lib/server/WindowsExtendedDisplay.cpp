@@ -12,6 +12,9 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
+#include <mutex>
+#include <cwctype>
 #include <cstring>
 #include <set>
 #include <thread>
@@ -120,7 +123,11 @@ struct WindowsExtendedDisplay::Impl {
     int slot = -1;
     ULONG_PTR gdiplus = 0;
     std::atomic<bool> running{false};
-    std::thread heartbeat;
+    std::thread heartbeat, captureWorker;
+    std::mutex captureMutex;
+    std::condition_variable captureWake;
+    bool captureRequested = false;
+    std::string completed;
     Clock::time_point opened, nextFrame{}, creditTime{};
     double credit = display_wire::max_update;
     RECT bounds{};
@@ -147,12 +154,19 @@ struct WindowsExtendedDisplay::Impl {
     }
     ~Impl() {
         release();
-        running = false;
+        {
+            std::lock_guard<std::mutex> lock(captureMutex);
+            running = false;
+        }
+        captureWake.notify_one();
+        if (captureWorker.joinable()) captureWorker.join();
         if (heartbeat.joinable()) heartbeat.join();
         if (slot >= 0) driverCommand(driver, removeMonitor, slot);
         if (driver != INVALID_HANDLE_VALUE) CloseHandle(driver);
         if (gdiplus) Gdiplus::GdiplusShutdown(gdiplus);
     }
+    std::string pollFrame();
+    void captureLoop();
     std::string frame();
     std::string encode(unsigned char* pixels);
 };
@@ -175,7 +189,38 @@ std::string WindowsExtendedDisplay::open() {
         }
     });
     s.opened = s.creditTime = Clock::now();
+    s.captureWorker = std::thread([&s]{ s.captureLoop(); });
     return "N";
+}
+// GDI readback and JPEG encoding can take several audio packet periods.
+// Keep one requested update in flight and leave the Barrier event loop free.
+void WindowsExtendedDisplay::Impl::captureLoop() {
+    std::unique_lock<std::mutex> lock(captureMutex);
+    while (running) {
+        captureWake.wait(lock,[this]{return !running || captureRequested;});
+        if (!running) break;
+        lock.unlock();
+        std::string packet;
+        if (!interactiveDesktop()) packet = "EThe Windows desktop is locked.";
+        else if (lookupMonitor(slot,bounds,device)) {
+            located = true;
+            packet = frame();
+        } else if (!located && Clock::now()-opened < std::chrono::seconds(10)) packet = "N";
+        else packet = "EThe virtual monitor is unavailable or cloned. Select Extend in Windows display settings.";
+        lock.lock();
+        completed = std::move(packet);
+        captureRequested = false;
+    }
+}
+std::string WindowsExtendedDisplay::Impl::pollFrame() {
+    std::lock_guard<std::mutex> lock(captureMutex);
+    if (captureRequested) return "B";
+    std::string result = "B";
+    if (!completed.empty()) result.swap(completed);
+    completed.clear();
+    captureRequested = true;
+    captureWake.notify_one();
+    return result;
 }
 std::string WindowsExtendedDisplay::Impl::frame() {
     const auto now = Clock::now();
@@ -284,21 +329,19 @@ std::string WindowsExtendedDisplay::Impl::encode(unsigned char* pixels) {
 std::string WindowsExtendedDisplay::request(const std::string& m) {
     auto& s = *impl_;
     if (m == "R") { s.release(); return {}; }
+    if (m == "P") return s.pollFrame();
     if (!interactiveDesktop()) return "EThe Windows desktop is locked.";
-    if (!lookupMonitor(s.slot, s.bounds, s.device)) {
-        if (!s.located && Clock::now()-s.opened < std::chrono::seconds(10)) return m=="P" ? "N" : "";
-        return "EThe leased Windows monitor is unavailable or cloned. Select Extend in Windows display settings.";
-    }
-    s.located = true;
-    if (m == "P") return s.frame();
+    RECT bounds{};
+    std::wstring device;
+    if (!lookupMonitor(s.slot, bounds, device)) return {};
     if (m[0] == 'M' && m.size() == 6) {
-        int x = s.bounds.left + (static_cast<long long>(display_wire::word(&m[1]))*(s.bounds.right-s.bounds.left-1))/65535;
-        int y = s.bounds.top + (static_cast<long long>(display_wire::word(&m[3]))*(s.bounds.bottom-s.bounds.top-1))/65535;
+        int x = bounds.left + (static_cast<long long>(display_wire::word(&m[1]))*(bounds.right-bounds.left-1))/65535;
+        int y = bounds.top + (static_cast<long long>(display_wire::word(&m[3]))*(bounds.bottom-bounds.top-1))/65535;
         if (SetCursorPos(x,y)) s.setButtons(static_cast<unsigned char>(m[5]) & 7);
         return {};
     }
     POINT cursor{};
-    if (m[0] == 'W' && m.size() == 5 && GetCursorPos(&cursor) && PtInRect(&s.bounds,cursor)) {
+    if (m[0] == 'W' && m.size() == 5 && GetCursorPos(&cursor) && PtInRect(&bounds,cursor)) {
         int dx = static_cast<int16_t>(display_wire::word(&m[1])), dy = static_cast<int16_t>(display_wire::word(&m[3]));
         if (dx) mouseEvent(MOUSEEVENTF_HWHEEL, dx);
         if (dy) mouseEvent(MOUSEEVENTF_WHEEL, dy);
@@ -308,7 +351,7 @@ std::string WindowsExtendedDisplay::request(const std::string& m) {
     MONITORINFOEXW display{};
     display.cbSize = sizeof(display);
     bool focused = foreground && GetMonitorInfoW(MonitorFromWindow(foreground, MONITOR_DEFAULTTONULL),
-        &display) && s.device == display.szDevice;
+        &display) && device == display.szDevice;
     if (m[0] == 'K' && m.size() == 3) {
         unsigned key = static_cast<unsigned char>(m[1]);
         bool down = m[2] != 0;

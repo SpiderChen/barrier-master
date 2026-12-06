@@ -317,14 +317,16 @@ ServerProxy::parseMessage(const UInt8* code)
     else if (memcmp(code, kMsgDDragInfo, 4) == 0) {
         dragInfoReceived();
     }
-    else if (memcmp(code, kMsgDCompressedAudio, 4) == 0 ||
-             memcmp(code, kMsgDExtendedDisplay, 4) == 0) {
-        const bool audio = memcmp(code, kMsgDCompressedAudio, 4) == 0;
+    else if (memcmp(code, kMsgDCompressedAudio, 4) == 0) {
         std::string data;
-        if (!ProtocolUtil::readf(m_stream, (audio ? kMsgDCompressedAudio : kMsgDExtendedDisplay) + 4, &data))
-            return kUnknown;
-        if (audio) m_client->compressedAudioReceived(data);
-        else m_client->extendedDisplayReply(data);
+        if (!ProtocolUtil::readf(m_stream, kMsgDCompressedAudio + 4, &data)) return kUnknown;
+        m_client->compressedAudioReceived(data);
+    }
+    else if (memcmp(code, kMsgDExtendedDisplay, 4) == 0) {
+        UInt32 windowId;
+        std::string data;
+        if (!ProtocolUtil::readf(m_stream, kMsgDExtendedDisplay + 4, &windowId, &data)) return kUnknown;
+        m_client->extendedDisplayReply(windowId,data);
     }
     else if (memcmp(code, kMsgDAudioTransfer, 4) == 0) {
         audioChunkReceived();

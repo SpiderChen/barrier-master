@@ -828,17 +828,19 @@ void Client::pollDisplay(const Event&, void*)
 {
     displaySocket_->poll([this](const std::string& data) {
         if (m_serverProtocolMinor >= 8 && m_useSecureNetwork) {
-            ProtocolUtil::writef(m_stream, kMsgDExtendedDisplay, &data);
+            if (data == "O") ++displayWindowId_;
+            ProtocolUtil::writef(m_stream, kMsgDExtendedDisplay, displayWindowId_, &data);
         } else if (data == "O") {
             displaySocket_->reply("EUpdate both Barrier installations and enable SSL for the extended display.");
         }
     });
 }
 #endif
-void Client::extendedDisplayReply(const std::string& data)
+void Client::extendedDisplayReply(UInt32 windowId, const std::string& data)
 {
 #ifndef _WIN32
-    if (displaySocket_ && m_serverProtocolMinor >= 8) displaySocket_->reply(data);
+    if (displaySocket_ && m_serverProtocolMinor >= 8 && windowId == displayWindowId_)
+        displaySocket_->reply(data);
 #endif
 }
 

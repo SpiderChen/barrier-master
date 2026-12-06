@@ -7,7 +7,7 @@ namespace display_wire {
 // Each message begins with an operation byte. O=open, C=close, P=poll,
 // R=release held inputs, M=pointer (normalized x,y,button mask), W=wheel
 // (signed x,y), K=virtual key (code,pressed), T=UTF-16 text.
-// Replies: N=no pixels, E=error text, F=frame width,height,x,y,w,h + JPEG.
+// Replies: B=capture pending, N=no pixels, E=error text, F=frame width,height,x,y,w,h + JPEG.
 inline unsigned word(const char* p) {
     return (static_cast<uint8_t>(p[0]) << 8) | static_cast<uint8_t>(p[1]);
 }

@@ -1,0 +1,41 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+#include "barrier/AudioAdpcm.h"
+#include "test/global/gtest.h"
+#include <cmath>
+#include <cstdint>
+
+TEST(AudioAdpcmTests, independentBlocksPreserveChannelsAndCadence)
+{
+    for (unsigned rate : {16000u, 32000u, 48000u}) {
+        unsigned channels = rate == 16000 ? 1 : 2;
+        unsigned frames = rate / 50;
+        std::string pcm(frames * channels * 2, 0);
+        auto silence = audio_adpcm::encode(pcm.data(),pcm.size(),channels);
+        ASSERT_EQ("S",silence);
+        EXPECT_EQ(pcm,audio_adpcm::decode(silence,frames,channels));
+
+        for (unsigned i = 0; i < frames*channels; ++i) {
+            const auto v = static_cast<int16_t>(12000 * std::sin(
+                6.2831853 * (440 + 110*(i%channels)) * (i/channels) / rate));
+            pcm[2*i] = static_cast<char>(v);
+            pcm[2*i+1] = static_cast<char>(static_cast<uint16_t>(v)>>8);
+        }
+        auto block = audio_adpcm::encode(pcm.data(),pcm.size(),channels);
+        auto decoded = audio_adpcm::decode(block,frames,channels);
+        ASSERT_EQ(pcm.size(),decoded.size());
+        EXPECT_LT(block.size(),pcm.size()/4+8);
+        double squaredError = 0;
+        for (size_t i=0; i<pcm.size(); i+=2) {
+            auto sample = [i](const std::string& s) {
+                return static_cast<int16_t>(static_cast<uint8_t>(s[i]) |
+                                            (static_cast<uint8_t>(s[i+1]) << 8));
+            };
+            double diff = sample(decoded)-sample(pcm);
+            squaredError += diff*diff;
+        }
+        EXPECT_LT(std::sqrt(squaredError/(frames*channels)),400.);
+        block[3] = static_cast<char>(128);
+        EXPECT_TRUE(audio_adpcm::decode(block,frames,channels).empty());
+        EXPECT_TRUE(audio_adpcm::decode("A",frames,channels).empty());
+    }
+}
