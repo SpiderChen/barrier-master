@@ -211,7 +211,12 @@ jobs:
             -DBARRIER_BUILD_TESTS=OFF
             -DCMAKE_PREFIX_PATH=${{ github.workspace }}/Qt/${{ env.QT_VERSION }}/clang_64
             -DCMAKE_OSX_DEPLOYMENT_TARGET=10.13
-        run: sh -x ./clean_build.sh
+        shell: bash
+        run: |
+          if ! sh -x ./clean_build.sh 2>&1 | tee "$RUNNER_TEMP/barrier-mac-build.log"; then
+            awk '/error:|Undefined symbols|ld: |CMake Error/ { print "::error::" $0 }' "$RUNNER_TEMP/barrier-mac-build.log"
+            exit 1
+          fi
 
       - name: Verify extended display window and disk image
         run: |
