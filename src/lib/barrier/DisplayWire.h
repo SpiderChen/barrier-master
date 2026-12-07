@@ -9,6 +9,8 @@ namespace display_wire {
 // S=preferred pixel width,height, R=release held inputs, M=pointer (normalized x,y,button mask), W=wheel
 // (signed x,y), K=virtual key (code,pressed), T=UTF-16 text.
 // W? / W+ negotiate W with normalized pointer x,y followed by signed wheel x,y.
+// U? negotiates a six-byte input prefix: U, H (host on client) or L (local),
+// and a big-endian generation. Echo it on inputs so late events expire at handoff.
 // Lowercase m,w,k,t select directed window input. A acknowledges support after S.
 // V=full width,height,preview width,height + JPEG.
 // Replies: B=capture pending, N=no pixels, E=error text, F=frame width,height,x,y,w,h + JPEG.
@@ -21,6 +23,8 @@ inline void append(std::string& out, unsigned value) {
 }
 // Identifies input destined for the host desktop to its own sharing hook.
 constexpr uintptr_t windowsInputTag = 0x42584450;
+// A host cursor warp when Barrier hands control back from a viewer.
+constexpr uintptr_t windowsReturnTag = 0x42585250;
 // Quartz converts scroll units for Mac applications. Carry the original
 // signed Barrier deltas alongside the event for a Windows viewer round trip.
 constexpr uint64_t macWheelTag = UINT64_C(0x4258574800000000);

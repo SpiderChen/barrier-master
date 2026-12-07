@@ -22,6 +22,8 @@
 #include "platform/ImmuneKeysReader.h"
 #include "barrier/protocol_types.h"
 #include "barrier/DisplayWire.h"
+#include "platform/WindowsAbsolutePointer.h"
+#include <atomic>
 #include "barrier/XScreen.h"
 #include "common/DataDirectories.h"
 #include "base/Log.h"
@@ -43,8 +45,8 @@ static const DWORD      g_threadID = GetCurrentThreadId();
 static WindowsHookResource  g_hkMessage;
 static WindowsHookResource  g_hkKeyboard;
 static WindowsHookResource  g_hkMouse;
-static bool             g_viewerMovedRelayCursor = false;
-static EHookMode        g_mode = kHOOK_DISABLE;
+static std::atomic<bool> g_viewerMovedRelayCursor{false};
+static std::atomic<EHookMode> g_mode{kHOOK_DISABLE};
 static UInt32            g_zoneSides = 0;
 static SInt32            g_zoneSize = 0;
 static SInt32            g_xScreen = 0;
@@ -100,6 +102,15 @@ MSWindowsHook::setMode(EHookMode mode)
 {
     if (mode != g_mode) g_viewerMovedRelayCursor = false;
     g_mode = mode;
+}
+
+bool
+MSWindowsHook::restoreViewerCursor(SInt32 x, SInt32 y)
+{
+    if (!g_viewerMovedRelayCursor || g_mode != kHOOK_RELAY_EVENTS) return false;
+    INPUT move{};
+    return absolutePointerMove({x,y}, display_wire::windowsReturnTag, move) &&
+           SendInput(1, &move, sizeof(move)) == 1;
 }
 
 #if !NO_GRAB_KEYBOARD
@@ -553,6 +564,10 @@ mouseLLHook(int code, WPARAM wParam, LPARAM lParam)
     if (code == HC_ACTION) {
         // decode the message
         MSLLHOOKSTRUCT* info = reinterpret_cast<MSLLHOOKSTRUCT*>(lParam);
+        if (info->dwExtraInfo == display_wire::windowsReturnTag) {
+            g_viewerMovedRelayCursor = false;
+            return CallNextHookEx(g_hkMouse, code, wParam, lParam);
+        }
         if (info->dwExtraInfo == display_wire::windowsInputTag) {
             if (wParam == WM_MOUSEMOVE && g_mode == kHOOK_RELAY_EVENTS)
                 g_viewerMovedRelayCursor = true;

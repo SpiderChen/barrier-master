@@ -4,6 +4,7 @@
 #define NOMINMAX
 #endif
 #include "server/WindowsExtendedDisplay.h"
+#include "platform/WindowsAbsolutePointer.h"
 #include "server/DisplayWindowInput.h"
 #include "server/DisplayCapture.h"
 #include "server/DisplayVideoEncoder.h"
@@ -270,7 +271,18 @@ struct WindowsExtendedDisplay::Impl {
     DisplayWindowInput directed;
     HWND clickedRoot=nullptr;
     DWORD clickedProcess=0;
+    bool versionedInput = false;
+    uint32_t inputGeneration = 0;
+    std::string inputRoute(bool hostControlsClient) const {
+        std::string header = hostControlsClient ? "UH" : "UL";
+        display_wire::append(header, inputGeneration >> 16);
+        display_wire::append(header, inputGeneration);
+        return header;
+    }
     unsigned buttons = 0;
+    bool returnPointer = false;
+    POINT pointerOrigin{}, lastTarget{};
+    std::string hoverPosition; // old viewers send the wheel position separately
     std::set<unsigned> keys;
     int width = 0, height = 0, scanRow = 0;
     int refinementStripRows = 192;
@@ -280,20 +292,25 @@ struct WindowsExtendedDisplay::Impl {
     Clock::time_point lastPreview{};
     bool adaptive = false;
     unsigned previewTier = 0;
-    void setButtons(unsigned mask) {
-        const DWORD down[] = {MOUSEEVENTF_LEFTDOWN,MOUSEEVENTF_RIGHTDOWN,MOUSEEVENTF_MIDDLEDOWN};
-        const DWORD up[] = {MOUSEEVENTF_LEFTUP,MOUSEEVENTF_RIGHTUP,MOUSEEVENTF_MIDDLEUP};
-        for (unsigned i = 0; i < 3; ++i) {
-            unsigned bit = 1u << i;
-            if ((mask ^ buttons) & bit) mouseEvent((mask & bit) ? down[i] : up[i]);
-        }
-        buttons = mask;
+    void restorePointer() {
+        POINT current{};
+        INPUT move{};
+        if (returnPointer && GetCursorPos(&current) &&
+            current.x == lastTarget.x && current.y == lastTarget.y && absolutePointerMove(pointerOrigin, display_wire::windowsInputTag, move))
+            SendInput(1, &move, sizeof(move));
+        returnPointer = false;
     }
     void release() {
         clickedRoot=nullptr;
         clickedProcess=0;
+        hoverPosition.clear();
         directed.release();
-        setButtons(0);
+        const DWORD up[] = {MOUSEEVENTF_LEFTUP, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_MIDDLEUP};
+        for (unsigned i = 0; i < 3; ++i) {
+            if (buttons & (1u << i)) mouseEvent(up[i]);
+        }
+        buttons = 0;
+        restorePointer();
         for (auto key : keys) keyEvent(key, false);
         keys.clear();
     }
@@ -657,8 +674,25 @@ bool WindowsExtendedDisplay::draggingAtViewerEdge(int x, int y, int zone) const 
     InflateRect(&r, zone, zone);
     return PtInRect(&r, POINT{x,y});
 }
-std::string WindowsExtendedDisplay::request(const std::string& m) {
+void WindowsExtendedDisplay::releaseInput() {
+    impl_->release();
+}
+std::string WindowsExtendedDisplay::changeInputRoute(bool hostControlsClient) {
+    ++impl_->inputGeneration;
+    return impl_->versionedInput ? impl_->inputRoute(hostControlsClient) : std::string();
+}
+std::string WindowsExtendedDisplay::request(const std::string& packet, bool hostControlsClient) {
     auto& s = *impl_;
+    if (packet == "U?") {
+        s.versionedInput = true;
+        return s.inputRoute(hostControlsClient);
+    }
+    const bool stamped = packet.size() > 6 && packet[0] == 'U';
+    if (stamped && (!s.versionedInput || packet.compare(0,6,s.inputRoute(hostControlsClient)) != 0)) return {};
+    const std::string m = stamped ? packet.substr(6) : packet;
+    if (m.empty()) return {};
+    const bool input = std::strchr("MmWwKkTtR",m[0]) && m!="W?";
+    if ((stamped && !input) || (input && s.versionedInput && !stamped)) return {};
     if (m=="G1" || m=="G8" || m=="G20" || m=="J") {
         const unsigned rate=m=="J" ? 0 : m=="G1" ? 1000000 : m=="G8" ? 8000000 : 20000000;
         imageBudget.setVideoRate(s.slot,rate);
@@ -679,10 +713,28 @@ std::string WindowsExtendedDisplay::request(const std::string& m) {
     if (m == "W?") return "W+";
     if (m == "R") { s.release(); return {}; }
     if (m == "P") return s.pollFrame();
+    const bool pointer = m[0] == 'M' && m.size() == 6;
+    const unsigned mask = pointer ? static_cast<unsigned char>(m[5]) & 7 : 0;
+    if (pointer && !hostControlsClient && !mask && !s.buttons) {
+        // Native Mac hover must leave the physical Windows pointer on its desktop.
+        s.hoverPosition = m.substr(1,4);
+        return {};
+    }
+    if (m.size()==5 && m[0]=='W' && !hostControlsClient && !s.hoverPosition.empty())
+        return request((stamped ? packet.substr(0,6) : std::string()) + "W" + s.hoverPosition + m.substr(1), false);
+    // A release must also work during a display reconfiguration.
+    if (m.size()==3 && m[0]=='K' && !m[2]) {
+        const unsigned key = static_cast<unsigned char>(m[1]);
+        if (s.keys.erase(key)) keyEvent(key,false);
+        return {};
+    }
     if (!interactiveDesktop()) return "EThe Windows desktop is locked.";
     RECT bounds{};
     std::wstring device;
-    if (!lookupMonitor(s.slot, bounds, device)) return {};
+    if (!lookupMonitor(s.slot, bounds, device)) {
+        s.release();
+        return {};
+    }
     if (m[0] == 'm' || m[0] == 'k' || m[0] == 't' || m[0] == 'w') {
         const bool press=m.size()==6 && m[0]=='m' && m[5] && !s.directed.hasPressedButtons();
         s.directed.dispatch(m, bounds);
@@ -690,35 +742,53 @@ std::string WindowsExtendedDisplay::request(const std::string& m) {
         return {};
     }
     const bool positionedWheel=m[0]=='W' && m.size()==9;
-    if ((m[0] == 'M' && m.size() == 6) || positionedWheel) {
-        int x = bounds.left + (static_cast<long long>(display_wire::word(&m[1]))*(bounds.right-bounds.left-1))/65535;
-        int y = bounds.top + (static_cast<long long>(display_wire::word(&m[3]))*(bounds.bottom-bounds.top-1))/65535;
-        INPUT inputs[3]{};
-        UINT count=0;
+    if (pointer || positionedWheel) {
+        const POINT target{
+            bounds.left + LONG(display_wire::word(&m[1]) * (bounds.right-bounds.left-1LL) / 65535),
+            bounds.top + LONG(display_wire::word(&m[3]) * (bounds.bottom-bounds.top-1LL) / 65535)
+        };
         POINT current{};
-        if (positionedWheel || !GetCursorPos(&current) || current.x != x || current.y != y) {
-            const int vw = GetSystemMetrics(SM_CXVIRTUALSCREEN), vh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
-            if (vw <= 0 || vh <= 0) return {};
-            INPUT& move=inputs[count++];
-            move=mouseInput(MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK);
-            move.mi.dx = ((x - GetSystemMetrics(SM_XVIRTUALSCREEN)) * 65536LL + 32768) / vw;
-            move.mi.dy = ((y - GetSystemMetrics(SM_YVIRTUALSCREEN)) * 65536LL + 32768) / vh;
+        const bool havePosition = GetCursorPos(&current);
+        INPUT inputs[5]{}; // move, up to three button transitions, restore
+        UINT count = 0;
+        if (positionedWheel || !havePosition || current.x != target.x || current.y != target.y) {
+            if (!absolutePointerMove(target, display_wire::windowsInputTag, inputs[count])) return {};
+            ++count;
+        }
+        if (!hostControlsClient && havePosition && !s.returnPointer && !PtInRect(&bounds,current)) {
+            s.pointerOrigin = current;
+            s.returnPointer = true;
         }
         if (positionedWheel) {
             const int dx=int16_t(display_wire::word(m.data()+5)), dy=int16_t(display_wire::word(m.data()+7));
             if (dx) inputs[count++]=mouseInput(MOUSEEVENTF_HWHEEL,dx);
             if (dy) inputs[count++]=mouseInput(MOUSEEVENTF_WHEEL,dy);
-            if (!dx && !dy) return {};
+        } else {
+            if (mask & ~s.buttons) {
+                s.clickedRoot=GetAncestor(WindowFromPhysicalPoint(target),GA_ROOT);
+                s.clickedProcess=0;
+                if (s.clickedRoot) GetWindowThreadProcessId(s.clickedRoot,&s.clickedProcess);
+            }
+            const DWORD down[] = {MOUSEEVENTF_LEFTDOWN,MOUSEEVENTF_RIGHTDOWN,MOUSEEVENTF_MIDDLEDOWN};
+            const DWORD up[] = {MOUSEEVENTF_LEFTUP,MOUSEEVENTF_RIGHTUP,MOUSEEVENTF_MIDDLEUP};
+            for (unsigned i=0; i<3; ++i) {
+                const unsigned bit = 1u << i;
+                if ((s.buttons ^ mask) & bit) inputs[count++] = mouseInput(mask & bit ? down[i] : up[i]);
+            }
         }
-        if (count && SendInput(count,inputs,sizeof(INPUT))!=count) return {};
-        if (positionedWheel) return {};
-        const unsigned mask=static_cast<unsigned char>(m[5]) & 7;
-        if (mask & ~s.buttons) {
-            s.clickedRoot=GetAncestor(WindowFromPhysicalPoint(POINT{x,y}),GA_ROOT);
-            s.clickedProcess=0;
-            if (s.clickedRoot) GetWindowThreadProcessId(s.clickedRoot,&s.clickedProcess);
+        const unsigned held = pointer ? mask : s.buttons;
+        const bool restore = !held && s.returnPointer && absolutePointerMove(s.pointerOrigin, display_wire::windowsInputTag, inputs[count]);
+        if (restore) ++count;
+        if (count && SendInput(count,inputs,sizeof(INPUT)) != count) {
+            // A partial batch may have delivered a down without its matching up.
+            s.buttons |= held;
+            s.lastTarget = target;
+            s.release();
+            return {};
         }
-        s.setButtons(mask);
+        s.lastTarget = target;
+        s.buttons = held;
+        if (restore) s.returnPointer = false;
         return {};
     }
     POINT cursor{};
@@ -744,7 +814,6 @@ std::string WindowsExtendedDisplay::request(const std::string& m) {
         unsigned key = static_cast<unsigned char>(m[1]);
         bool down = m[2] != 0;
         if (down && focused) { keyEvent(key,true); s.keys.insert(key); }
-        if (!down && s.keys.erase(key)) keyEvent(key,false);
     }
     if (m[0] == 'T' && focused && m.size()%2 == 1) {
         for (size_t i=1; i+1<m.size(); i+=2) {

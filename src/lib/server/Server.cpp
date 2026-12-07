@@ -32,6 +32,7 @@
 #include "barrier/DropHelper.h"
 #include "barrier/option_types.h"
 #include "barrier/protocol_types.h"
+#include "barrier/ProtocolUtil.h"
 #include "barrier/XScreen.h"
 #include "barrier/XBarrier.h"
 #include "barrier/StreamChunker.h"
@@ -421,7 +422,7 @@ std::string Server::extendedDisplayRequest(BaseClientProxy* client, UInt32 id, c
         return "N";
     std::string reply;
     if (request != "C") {
-        reply = it->second->request(request);
+        reply = it->second->request(request, m_active == client);
         if (reply.empty() || reply.front() != 'E') return reply;
     }
     displays_.erase(it);
@@ -604,6 +605,12 @@ Server::switchScreen(BaseClientProxy* dst,
 	// since that's a waste of time we skip that and just warp the
 	// mouse.
 	if (m_active != dst) {
+#ifdef _WIN32
+        // Finish viewer gestures before Barrier parks or restores its own cursor.
+        if (m_active == displayOwner_ || dst == displayOwner_) {
+            for (auto& display : displays_) display.second->releaseInput();
+        }
+#endif
 		// leave active screen
 		if (!m_active->leave()) {
 			// cannot leave screen
@@ -623,6 +630,15 @@ Server::switchScreen(BaseClientProxy* dst,
 			}
 		}
 
+#ifdef _WIN32
+        if (m_active == displayOwner_ || dst == displayOwner_) {
+            for (auto& display : displays_) {
+                const auto route = display.second->changeInputRoute(dst == displayOwner_);
+                if (!route.empty())
+                    ProtocolUtil::writef(displayOwner_->getStream(), kMsgDExtendedDisplay, display.first, &route);
+            }
+        }
+#endif
 		// cut over
 		m_active = dst;
 

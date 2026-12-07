@@ -526,14 +526,19 @@ MSWindowsScreen::reconfigure(UInt32 activeSides)
 void
 MSWindowsScreen::warpCursor(SInt32 x, SInt32 y)
 {
-    // warp mouse
-    warpCursorNoFlush(x, y);
+    // On return from the viewer the low-level hook is still relaying.
+    // Tag this warp so it reaches Windows instead of becoming a Mac delta.
+    if (!m_isPrimary || m_isOnScreen || !m_hook.restoreViewerCursor(x,y))
+        warpCursorNoFlush(x, y);
 
     // remove all input events before and including warp
     MSG msg;
     while (PeekMessage(&msg, NULL, BARRIER_MSG_INPUT_FIRST,
                                 BARRIER_MSG_INPUT_LAST, PM_REMOVE)) {
         // do nothing
+    }
+
+    while (PeekMessage(&msg, NULL, BARRIER_MSG_RELAY_DELTA, BARRIER_MSG_RELAY_DELTA, PM_REMOVE)) {
     }
 
     // save position to compute delta of next motion

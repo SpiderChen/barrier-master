@@ -32,6 +32,7 @@ public:
     void                setZone(SInt32 x, SInt32 y, SInt32 w, SInt32 h, SInt32 jumpZoneSize);
     void                setMode(EHookMode mode);
 
+    static bool restoreViewerCursor(SInt32 x, SInt32 y);
     static bool install();
     static void uninstall();
     static bool installScreenSaver();

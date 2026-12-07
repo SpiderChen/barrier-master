@@ -10,9 +10,8 @@
 
 class ExtendedDisplayWindow : public QWidget {
 public:
-    ExtendedDisplayWindow(const QString& socketPath, QWidget* parent, bool independent = true);
+    ExtendedDisplayWindow(const QString& socketPath, QWidget* parent);
     ~ExtendedDisplayWindow() override;
-    void setIndependentInput(bool);
 protected:
     void paintEvent(QPaintEvent*) override;
     void mouseMoveEvent(QMouseEvent*) override;
@@ -33,7 +32,7 @@ private:
     void sendViewportSize();
     void fail(const QString&);
     void pointer(QPoint, Qt::MouseButtons);
-    bool scrollAt(QPoint position, QPoint delta, bool fromHost);
+    bool scrollAt(QPoint position, QPoint delta);
     void key(QKeyEvent*);
     void textInput(const QString&);
     QRect viewport() const;
@@ -57,12 +56,9 @@ private:
     QImage refinement_;
     int refinementRows_ = 0;
     bool awaitingRefinement_ = true;
+    QByteArray inputRoute_;
     bool hostControlsMac_ = false;
-    QAction* systemInputAction_;
-    QAction* independentInputAction_;
-    QAction* hostInputStatus_;
     QString status_;
-    bool independent_, supportsIndependent_ = false;
     bool ready_ = false;
     int idlePolls_ = 0;
     Qt::MouseButtons buttons_ = Qt::NoButton;

@@ -5,7 +5,6 @@
 #include <QActionGroup>
 #include <QApplication>
 #include <QBuffer>
-#include <QCheckBox>
 #include <QFile>
 #include <QMenu>
 #include <QKeyEvent>
@@ -71,11 +70,8 @@ int main(int argc, char** argv) {
     };
     QWidget main;
     main.show();
-    QCheckBox independentControl(&main);
-    auto* viewer = new ExtendedDisplayWindow(path,nullptr,false);
-    auto* second = new ExtendedDisplayWindow(path,nullptr,false);
-    for (auto* window : {viewer,second})
-        QObject::connect(&independentControl,&QCheckBox::toggled,window,&ExtendedDisplayWindow::setIndependentInput);
+    auto* viewer = new ExtendedDisplayWindow(path,nullptr);
+    auto* second = new ExtendedDisplayWindow(path,nullptr);
     second->setGeometry(35,45,360,240);
     second->show();
     viewer->resize(400,300);
@@ -103,14 +99,6 @@ int main(int argc, char** argv) {
         if (mode==QSize(1512,982) && macModes->actions().contains(action)) macFixed=action;
     }
     if (!fixed || !macFixed) return 13;
-    QAction* systemInput=nullptr;
-    for (auto* a : viewer->findChildren<QAction*>())
-        if (a->text()=="Windows system pointer") systemInput=a;
-    if (!systemInput) return 18;
-    QAction* secondSystem=nullptr;
-    for (auto* a : second->findChildren<QAction*>())
-        if (a->text()=="Windows system pointer") secondSystem=a;
-    if (!secondSystem || !systemInput->isChecked() || !secondSystem->isChecked()) return 27;
 #ifdef Q_OS_MAC
     bool secondVideoSent=false;
     auto videoPacket=[](int flags,const std::string& bytes) {
@@ -127,14 +115,24 @@ int main(int argc, char** argv) {
     bool landscapeCapped=false;
     bool macRequested=false, watchingInput=false, hostPressed=false, hostReleased=false, waitingForLocal=false;
     int hostWheelPackets=0;
+    bool checkingDeactivation=false, dragPressed=false, dragCancelled=false;
     auto scroll=[&](QPoint at,QPoint angle,QPoint pixels) {
         QWheelEvent event(at,viewer->mapToGlobal(at),pixels,angle,Qt::NoButton,Qt::NoModifier,Qt::NoScrollPhase,false);
         QApplication::sendEvent(viewer,&event);
     };
+    std::string route("UL\0\0\0\0",6);
+    bool negotiatedRoute=false;
     int refineStep=0;
     QTimer timer;
     QObject::connect(&timer,&QTimer::timeout,[&]{
-        core.poll([&](uint32_t id, const std::string& m){
+        core.poll([&](uint32_t id, const std::string& packet){
+            std::string m=packet;
+            if (id==firstId && packet.size()>6 && packet.front()=='U') {
+                if (packet.compare(0,6,route)!=0) { app.exit(38); return; }
+                m=packet.substr(6);
+            } else if (id==firstId && negotiatedRoute && m!="W?" && std::string("MKTRW").find(m.front())!=std::string::npos) {
+                app.exit(39); return;
+            }
             if (m=="O" && !firstId) firstId=id;
             if (id!=firstId) {
                 if (m=="O") {
@@ -168,6 +166,7 @@ int main(int argc, char** argv) {
                 return;
             }
             if (m=="O") { opened=true; core.reply(id,"N"); }
+            else if (m=="U?") { negotiatedRoute=true; core.reply(id,route); }
             else if (m=="W?") core.reply(id,"W+");
             else if (m=="watch-input") { watchingInput=true; core.reply(id,"local-input"); }
             else if (m.size()==5 && m[0]=='S') {
@@ -223,8 +222,6 @@ int main(int argc, char** argv) {
                     pixels.pixelColor(2,pixels.height()-2).red()>25 ||
                     pixels.pixelColor(pixels.width()/4,pixels.height()/2).green()<200) { app.exit(3); return; }
                 rendered=true;
-                independentControl.setChecked(true);
-                if (systemInput->isChecked() || secondSystem->isChecked()) { app.exit(28); return; }
                 QPointF center(200,150);
                 QMouseEvent press(QEvent::MouseButtonPress,center,Qt::LeftButton,Qt::LeftButton,Qt::NoModifier);
                 QMouseEvent release(QEvent::MouseButtonRelease,center,Qt::LeftButton,Qt::NoButton,Qt::NoModifier);
@@ -234,14 +231,16 @@ int main(int argc, char** argv) {
                 QApplication::sendEvent(viewer,&key);
                 core.reply(id,"N");
             }
-            else if (m.size()==6 && m[0]=='m') {
+            else if (!usingSystem && m.size()==6 && m[0]=='M') {
                 if (std::abs(int(display_wire::word(&m[1]))-32768)>400 ||
                     std::abs(int(display_wire::word(&m[3]))-32768)>400) { app.exit(4); return; }
                 if (m[5]==1) pressed=true;
                 if (m[5]==0 && pressed) released=true;
             }
-            else if (m.size()==3 && m[0]=='t' && display_wire::word(&m[1])=='x') {
-                if (!watchingInput) { app.exit(33); return; }
+            else if (m.size()==3 && m[0]=='T' && display_wire::word(&m[1])=='x') {
+                if (!pressed || !released || !watchingInput) { app.exit(33); return; }
+                route[1]='H'; ++route[5];
+                core.reply(id,route);
                 core.reply(id,"host-input");
                 usingSystem=true;
             }
@@ -266,25 +265,40 @@ int main(int argc, char** argv) {
                 if (hostWheelPackets==0 ? (dx!=0 || dy!=-120) : (dx!=120 || dy!=0)) { app.exit(35); return; }
                 ++hostWheelPackets;
             }
+            else if (checkingDeactivation && m.size()==6 && m[0]=='M') {
+                if (dragPressed || m[5]!=1) { app.exit(36); return; }
+                dragPressed=true;
+            }
+            else if (checkingDeactivation && m=="R" && dragPressed) dragCancelled=true;
             else if (usingSystem && m.size()==6 && m[0]=='M') {
                 if (m[5]==1) systemClicked=true;
                 if (m[5]==0 && systemClicked) hostReleased=true;
             }
             else if (usingSystem && m.size()==3 && m[0]=='T' && display_wire::word(&m[1])=='y') {
                 if (!hostReleased || hostWheelPackets!=2) { app.exit(19); return; }
+                route[1]='L'; ++route[5];
+                core.reply(id,route);
                 core.reply(id,"local-input");
                 waitingForLocal=true;
             }
             else if (waitingForLocal && m=="R") {
                 waitingForLocal=false;
-                QKeyEvent key(QEvent::KeyPress,Qt::Key_Z,Qt::NoModifier,"z");
-                QApplication::sendEvent(viewer,&key);
+                checkingDeactivation=true;
+                QMouseEvent down(QEvent::MouseButtonPress,QPointF(200,150),Qt::LeftButton,Qt::LeftButton,Qt::NoModifier);
+                QApplication::sendEvent(viewer,&down);
+                QEvent deactivate(QEvent::WindowDeactivate);
+                QApplication::sendEvent(viewer,&deactivate);
+                QMouseEvent up(QEvent::MouseButtonRelease,QPointF(210,150),Qt::LeftButton,Qt::NoButton,Qt::NoModifier);
+                QApplication::sendEvent(viewer,&up);
+                QMouseEvent hover(QEvent::MouseMove,QPointF(220,150),Qt::NoButton,Qt::NoButton,Qt::NoModifier);
+                QApplication::sendEvent(viewer,&hover);
+                QTimer::singleShot(30,viewer,[&] {
+                    QKeyEvent key(QEvent::KeyPress,Qt::Key_Z,Qt::NoModifier,"z");
+                    QApplication::sendEvent(viewer,&key);
+                });
             }
-            else if (m.size()==3 && m[0]=='t' && display_wire::word(&m[1])=='z') {
-                systemInput->trigger();
-                if (!systemInput->isChecked() || secondSystem->isChecked()) { app.exit(29); return; }
-                independentControl.setChecked(false);
-                if (!secondSystem->isChecked()) { app.exit(30); return; }
+            else if (m.size()==3 && m[0]=='T' && display_wire::word(&m[1])=='z') {
+                if (!dragCancelled) { app.exit(37); return; }
                 typed=true;
                 fixed->trigger();
             }

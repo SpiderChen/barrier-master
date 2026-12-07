@@ -51,7 +51,6 @@
 #include <ApplicationServices/ApplicationServices.h>
 #include "ExtendedDisplayWindow.h"
 #include "barrier/DisplayWire.h"
-#include <QCheckBox>
 #endif
 
 #if defined(Q_OS_WIN)
@@ -141,21 +140,13 @@ MainWindow::MainWindow(QSettings& settings, AppConfig& appConfig) :
     setWindowIcon(QIcon(barrierLargeIcon));
 #ifdef Q_OS_MAC
     auto* displayButton = new QPushButton(tr("Open Windows extended display"),m_pGroupClient);
-    auto* independent = new QCheckBox(tr("Control the extended display independently"), m_pGroupClient);
-    independent->setChecked(settings.value("viewerIndependentInput", false).toBool());
-    connect(independent, &QCheckBox::toggled, this, [this](bool checked) {
-        this->settings().setValue("viewerIndependentInput", checked);
-    });
-    independent->setToolTip(tr("Use the Mac keyboard and pointer in a compatible Windows app while someone else uses the Windows host. Leave unchecked for normal shared control."));
-    formLayout_3->addRow(independent);
     formLayout_3->addRow(displayButton);
-    connect(displayButton, &QPushButton::clicked, this, [this, independent, displayButton] {
+    connect(displayButton, &QPushButton::clicked, this, [this, displayButton] {
         if (barrierState() != barrierConnected && barrierState() != barrierTransfering) {
             QMessageBox::information(this, tr("Windows extended display"), tr("Connect Barrier to the Windows host first."));
             return;
         }
-        auto* window = new ExtendedDisplayWindow(displayDirectory_.filePath("viewer"), nullptr, independent->isChecked());
-        connect(independent, &QCheckBox::toggled, window, &ExtendedDisplayWindow::setIndependentInput);
+        auto* window = new ExtendedDisplayWindow(displayDirectory_.filePath("viewer"), nullptr);
         window->setWindowTitle(tr("Windows extended display %1").arg(++nextDisplayNumber_));
         displayWindows_.insert(window);
         displayButton->setEnabled(displayWindows_.size() < int(display_wire::maxDisplays));

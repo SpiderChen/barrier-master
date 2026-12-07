@@ -41,7 +41,7 @@ void ExtendedDisplayWindow::installMacWheelMonitor() {
             if (!NSPointInRect(point,[view bounds])) return event;
             const int y=[view isFlipped] ? int(point.y) : height()-1-int(point.y);
             const QPoint delta(int16_t((data>>16)&0xffff),int16_t(data&0xffff));
-            return scrollAt(QPoint(int(point.x),y),delta,true) ? nil : event;
+            return scrollAt(QPoint(int(point.x),y),delta) ? nil : event;
         }];
 }
 
