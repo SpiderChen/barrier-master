@@ -33,12 +33,15 @@ private:
     void sendViewportSize();
     void fail(const QString&);
     void pointer(QPoint, Qt::MouseButtons);
+    bool scrollAt(QPoint position, QPoint delta, bool fromHost);
     void key(QKeyEvent*);
     void textInput(const QString&);
     QRect viewport() const;
     QLocalSocket socket_;
     QTimer watchdog_, poll_, resizeTimer_, moveTimer_;
     QPoint pendingPointer_;
+    QPoint wheelRemainder_;
+    bool supportsPositionedWheel_=false;
     QSize fixedResolution_, sentSize_;
     QByteArray incoming_, videoBytes_;
     QSize canvas_, partialCanvas_;
@@ -46,6 +49,9 @@ private:
     int videoMbps_=8;
 #ifdef Q_OS_MAC
     MacDisplayVideo decoder_;
+    void installMacWheelMonitor();
+    void removeMacWheelMonitor();
+    void* macWheelMonitor_=nullptr;
 #endif
     QImage image_;
     QImage refinement_;

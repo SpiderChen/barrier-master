@@ -10,6 +10,7 @@
 #include <QMenu>
 #include <QKeyEvent>
 #include <QMouseEvent>
+#include <QWheelEvent>
 #include <QTemporaryDir>
 #include <QTimer>
 #include <cstdio>
@@ -125,6 +126,11 @@ int main(int argc, char** argv) {
     bool previewed=false, refined=false, resized=false;
     bool landscapeCapped=false;
     bool macRequested=false, watchingInput=false, hostPressed=false, hostReleased=false, waitingForLocal=false;
+    int hostWheelPackets=0;
+    auto scroll=[&](QPoint at,QPoint angle,QPoint pixels) {
+        QWheelEvent event(at,viewer->mapToGlobal(at),pixels,angle,Qt::NoButton,Qt::NoModifier,Qt::NoScrollPhase,false);
+        QApplication::sendEvent(viewer,&event);
+    };
     int refineStep=0;
     QTimer timer;
     QObject::connect(&timer,&QTimer::timeout,[&]{
@@ -162,6 +168,7 @@ int main(int argc, char** argv) {
                 return;
             }
             if (m=="O") { opened=true; core.reply(id,"N"); }
+            else if (m=="W?") core.reply(id,"W+");
             else if (m=="watch-input") { watchingInput=true; core.reply(id,"local-input"); }
             else if (m.size()==5 && m[0]=='S') {
                 QSize requested(display_wire::word(m.data()+1), display_wire::word(m.data()+3));
@@ -239,6 +246,10 @@ int main(int argc, char** argv) {
                 usingSystem=true;
             }
             else if (usingSystem && m=="R" && !hostPressed) {
+                // Hover scroll before clicking, including fractional pixel-only input.
+                scroll({200,150},{0,-120},{});
+                for (int i=0;i<4;++i) scroll({200,150},{},{10,0});
+                scroll({2,2},{0,120},{}); // letterbox
                 // A forwarded click can disagree with the physical Mac button mask.
                 QMouseEvent click(QEvent::MouseButtonPress,QPointF(200,150),Qt::LeftButton,Qt::NoButton,Qt::NoModifier);
                 QMouseEvent release(QEvent::MouseButtonRelease,QPointF(200,150),Qt::LeftButton,Qt::LeftButton,Qt::NoModifier);
@@ -248,12 +259,19 @@ int main(int argc, char** argv) {
                 QApplication::sendEvent(viewer,&key);
                 hostPressed=true;
             }
+            else if (m.size()==9 && m[0]=='W') {
+                if (std::abs(int(display_wire::word(m.data()+1))-32768)>400 ||
+                    std::abs(int(display_wire::word(m.data()+3))-32768)>400) { app.exit(34); return; }
+                const int dx=int16_t(display_wire::word(m.data()+5)),dy=int16_t(display_wire::word(m.data()+7));
+                if (hostWheelPackets==0 ? (dx!=0 || dy!=-120) : (dx!=120 || dy!=0)) { app.exit(35); return; }
+                ++hostWheelPackets;
+            }
             else if (usingSystem && m.size()==6 && m[0]=='M') {
                 if (m[5]==1) systemClicked=true;
                 if (m[5]==0 && systemClicked) hostReleased=true;
             }
             else if (usingSystem && m.size()==3 && m[0]=='T' && display_wire::word(&m[1])=='y') {
-                if (!hostReleased) { app.exit(19); return; }
+                if (!hostReleased || hostWheelPackets!=2) { app.exit(19); return; }
                 core.reply(id,"local-input");
                 waitingForLocal=true;
             }

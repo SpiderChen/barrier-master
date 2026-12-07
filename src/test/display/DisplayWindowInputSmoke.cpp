@@ -35,6 +35,17 @@ int main() {
 
     DisplayWindowInput input;
     RECT bounds{280, 20, 480, 140};
+    // No preceding pointer move or click. Both messages must hit the editor
+    // under the packet coordinates without taking the physical keyboard focus.
+    std::string wheel="w";
+    for (int value : {10000,10000,-120,240}) display_wire::append(wheel,value);
+    input.dispatch(wheel,bounds);
+    MSG msg{};
+    for (UINT axis : {UINT(WM_MOUSEHWHEEL),UINT(WM_MOUSEWHEEL)}) {
+        if (!PeekMessageW(&msg,viewerEdit,axis,axis,PM_REMOVE) ||
+            GET_WHEEL_DELTA_WPARAM(msg.wParam)!=(axis==WM_MOUSEWHEEL ? 240 : -120) ||
+            msg.lParam!=MAKELPARAM(310,38)) return 6;
+    }
     std::string click = "m";
     display_wire::append(click, 10000);
     display_wire::append(click, 10000);

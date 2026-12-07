@@ -224,12 +224,16 @@ void keyEvent(WORD code, bool down, bool unicode = false) {
         event.ki.dwFlags |= KEYEVENTF_EXTENDEDKEY;
     SendInput(1, &event, sizeof(event));
 }
-void mouseEvent(DWORD flags, LONG data = 0) {
+INPUT mouseInput(DWORD flags, LONG data = 0) {
     INPUT event{};
     event.type = INPUT_MOUSE;
     event.mi.dwExtraInfo = display_wire::windowsInputTag;
     event.mi.dwFlags = flags;
     event.mi.mouseData = data;
+    return event;
+}
+void mouseEvent(DWORD flags, LONG data = 0) {
+    INPUT event = mouseInput(flags,data);
     SendInput(1, &event, sizeof(event));
 }
 }
@@ -672,6 +676,7 @@ std::string WindowsExtendedDisplay::request(const std::string& m) {
         }
         return {};
     }
+    if (m == "W?") return "W+";
     if (m == "R") { s.release(); return {}; }
     if (m == "P") return s.pollFrame();
     if (!interactiveDesktop()) return "EThe Windows desktop is locked.";
@@ -684,21 +689,29 @@ std::string WindowsExtendedDisplay::request(const std::string& m) {
         if (press && s.requestedRate && !s.directed.hasTypingTarget()) return "I";
         return {};
     }
-    if (m[0] == 'M' && m.size() == 6) {
+    const bool positionedWheel=m[0]=='W' && m.size()==9;
+    if ((m[0] == 'M' && m.size() == 6) || positionedWheel) {
         int x = bounds.left + (static_cast<long long>(display_wire::word(&m[1]))*(bounds.right-bounds.left-1))/65535;
         int y = bounds.top + (static_cast<long long>(display_wire::word(&m[3]))*(bounds.bottom-bounds.top-1))/65535;
+        INPUT inputs[3]{};
+        UINT count=0;
         POINT current{};
-        if (!GetCursorPos(&current) || current.x != x || current.y != y) {
+        if (positionedWheel || !GetCursorPos(&current) || current.x != x || current.y != y) {
             const int vw = GetSystemMetrics(SM_CXVIRTUALSCREEN), vh = GetSystemMetrics(SM_CYVIRTUALSCREEN);
             if (vw <= 0 || vh <= 0) return {};
-            INPUT move{};
-            move.type = INPUT_MOUSE;
-            move.mi.dwExtraInfo = display_wire::windowsInputTag;
-            move.mi.dwFlags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK;
+            INPUT& move=inputs[count++];
+            move=mouseInput(MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK);
             move.mi.dx = ((x - GetSystemMetrics(SM_XVIRTUALSCREEN)) * 65536LL + 32768) / vw;
             move.mi.dy = ((y - GetSystemMetrics(SM_YVIRTUALSCREEN)) * 65536LL + 32768) / vh;
-            if (SendInput(1,&move,sizeof(move)) != 1) return {};
         }
+        if (positionedWheel) {
+            const int dx=int16_t(display_wire::word(m.data()+5)), dy=int16_t(display_wire::word(m.data()+7));
+            if (dx) inputs[count++]=mouseInput(MOUSEEVENTF_HWHEEL,dx);
+            if (dy) inputs[count++]=mouseInput(MOUSEEVENTF_WHEEL,dy);
+            if (!dx && !dy) return {};
+        }
+        if (count && SendInput(count,inputs,sizeof(INPUT))!=count) return {};
+        if (positionedWheel) return {};
         const unsigned mask=static_cast<unsigned char>(m[5]) & 7;
         if (mask & ~s.buttons) {
             s.clickedRoot=GetAncestor(WindowFromPhysicalPoint(POINT{x,y}),GA_ROOT);

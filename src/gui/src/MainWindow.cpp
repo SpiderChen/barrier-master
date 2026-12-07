@@ -146,7 +146,7 @@ MainWindow::MainWindow(QSettings& settings, AppConfig& appConfig) :
     connect(independent, &QCheckBox::toggled, this, [this](bool checked) {
         this->settings().setValue("viewerIndependentInput", checked);
     });
-    independent->setToolTip(tr("Change input for all open displays and newly opened displays. Click a Windows app in the viewer to direct input to it."));
+    independent->setToolTip(tr("Use the Mac keyboard and pointer in a compatible Windows app while someone else uses the Windows host. Leave unchecked for normal shared control."));
     formLayout_3->addRow(independent);
     formLayout_3->addRow(displayButton);
     connect(displayButton, &QPushButton::clicked, this, [this, independent, displayButton] {

@@ -26,6 +26,14 @@ void appendWord(QByteArray& b, int value) {
     quint16 be = qToBigEndian(static_cast<quint16>(value));
     b.append(reinterpret_cast<const char*>(&be),2);
 }
+void appendPosition(QByteArray& data, const QRect& r, QPoint pos) {
+    appendWord(data,qBound(0,pos.x()-r.x(),r.width()-1)*65535LL/(r.width()-1));
+    appendWord(data,qBound(0,pos.y()-r.y(),r.height()-1)*65535LL/(r.height()-1));
+}
+unsigned buttonMask(Qt::MouseButtons held) {
+    return (held.testFlag(Qt::LeftButton)?1:0) | (held.testFlag(Qt::RightButton)?2:0) |
+           (held.testFlag(Qt::MiddleButton)?4:0);
+}
 int windowsKey(int key) {
     if ((key >= Qt::Key_A && key <= Qt::Key_Z) || (key >= Qt::Key_0 && key <= Qt::Key_9)) return key;
     if (key >= Qt::Key_F1 && key <= Qt::Key_F24) return 0x70 + key - Qt::Key_F1;
@@ -70,6 +78,7 @@ ExtendedDisplayWindow::ExtendedDisplayWindow(const QString& path, QWidget* paren
     if (QGuiApplication::platformName() == "cocoa") {
         setWindowFlag(Qt::WindowFullscreenButtonHint);
         configureDisplaySpace(winId());
+        installMacWheelMonitor();
     }
 #endif
     setAttribute(Qt::WA_DeleteOnClose);
@@ -90,7 +99,7 @@ ExtendedDisplayWindow::ExtendedDisplayWindow(const QString& path, QWidget* paren
     poll_.setSingleShot(true);
     connect(&watchdog_, &QTimer::timeout, this,[this]{fail(tr("The extended display timed out."));});
     connect(&poll_, &QTimer::timeout, this,[this]{send("P"); watchdog_.start(12000);});
-    connect(&socket_, &QLocalSocket::connected,this,[this]{send("O"); send("watch-input"); sendViewportSize(); send("G"+QByteArray::number(videoMbps_));});
+    connect(&socket_, &QLocalSocket::connected,this,[this]{send("O"); send("watch-input"); send("W?"); sendViewportSize(); send("G"+QByteArray::number(videoMbps_));});
     connect(&socket_, &QLocalSocket::readyRead,this,[this]{receive();});
     connect(&socket_, &QLocalSocket::disconnected,this,[this]{
         if (ready_ || watchdog_.isActive()) fail(tr("Barrier disconnected from the Windows host."));
@@ -103,6 +112,9 @@ ExtendedDisplayWindow::ExtendedDisplayWindow(const QString& path, QWidget* paren
     socket_.connectToServer(path);
 }
 ExtendedDisplayWindow::~ExtendedDisplayWindow() {
+#ifdef Q_OS_MAC
+    removeMacWheelMonitor();
+#endif
     disconnect(&socket_, nullptr, this, nullptr);
     socket_.abort();
 }
@@ -225,6 +237,7 @@ void ExtendedDisplayWindow::setIndependentInput(bool independent) {
 void ExtendedDisplayWindow::releaseInput() {
     moveTimer_.stop();
     buttons_=Qt::NoButton;
+    wheelRemainder_={};
     send("R");
 }
 bool ExtendedDisplayWindow::receiveVideo(const QByteArray& p) {
@@ -280,6 +293,7 @@ void ExtendedDisplayWindow::receive() {
         QByteArray p = incoming_.mid(4,size);
         incoming_.remove(0,4+size);
         if (p == "A") { supportsIndependent_ = true; continue; }
+        if (p=="W+") { supportsPositionedWheel_=true; continue; }
         if (p=="host-input" || p=="local-input") {
             const bool relayed = p=="host-input";
             if (independent_ && hostControlsMac_!=relayed) releaseInput();
@@ -387,14 +401,11 @@ void ExtendedDisplayWindow::paintEvent(QPaintEvent*) {
 void ExtendedDisplayWindow::pointer(QPoint pos, Qt::MouseButtons held) {
     const QRect r = viewport();
     if (!ready_ || r.width()<2 || r.height()<2 || (!r.contains(pos) && !buttons_)) return;
-    const unsigned mask = (held.testFlag(Qt::LeftButton)?1:0) | (held.testFlag(Qt::RightButton)?2:0) |
-                          (held.testFlag(Qt::MiddleButton)?4:0);
     if (held == buttons_ && socket_.bytesToWrite() > 1024) return;
     buttons_ = held;
     QByteArray data("M");
-    appendWord(data,qBound(0,pos.x()-r.x(),r.width()-1)*65535LL/(r.width()-1));
-    appendWord(data,qBound(0,pos.y()-r.y(),r.height()-1)*65535LL/(r.height()-1));
-    data.append(static_cast<char>(mask));
+    appendPosition(data,r,pos);
+    data.append(static_cast<char>(buttonMask(held)));
     sendInput(data);
 }
 void ExtendedDisplayWindow::mouseMoveEvent(QMouseEvent* e) {
@@ -412,12 +423,36 @@ void ExtendedDisplayWindow::mouseReleaseEvent(QMouseEvent* e) {
     pointer(e->pos(),buttons_ & ~Qt::MouseButtons(e->button()));
 }
 void ExtendedDisplayWindow::wheelEvent(QWheelEvent* e) {
+    if (e->phase()==Qt::ScrollBegin) wheelRemainder_={};
+    const QPoint delta=e->pixelDelta().isNull() ? e->angleDelta() : e->pixelDelta()*3;
+    if (scrollAt(e->pos(),delta,false)) e->accept();
+    else e->ignore();
+}
+bool ExtendedDisplayWindow::scrollAt(QPoint pos,QPoint delta,bool fromHost) {
+    const QRect r=viewport();
+    if (!ready_ || r.width()<2 || r.height()<2 || !r.contains(pos)) return false;
     moveTimer_.stop();
-    if (!ready_ || !isActiveWindow() || !viewport().contains(e->pos())) return;
-    pointer(e->pos(),buttons_);
-    QPoint delta = e->angleDelta();
-    if (delta.isNull()) delta = e->pixelDelta();
-    QByteArray data("W"); appendWord(data,delta.x()); appendWord(data,delta.y()); sendInput(data);
+    wheelRemainder_+=QPoint(qBound(-32760,delta.x(),32760),qBound(-32760,delta.y(),32760));
+    const QPoint steps(wheelRemainder_.x()/120,wheelRemainder_.y()/120);
+    const QPoint units=steps*120;
+    wheelRemainder_-=units;
+    if (units.isNull()) return true;
+    auto deliver=[this,fromHost](const QByteArray& packet) {
+        if (fromHost) send(packet);
+        else sendInput(packet);
+    };
+    QByteArray data("W");
+    if (supportsPositionedWheel_) appendPosition(data,r,pos);
+    else {
+        QByteArray anchor("M");
+        appendPosition(anchor,r,pos);
+        anchor.append(char(buttonMask(buttons_)));
+        deliver(anchor);
+    }
+    appendWord(data,units.x());
+    appendWord(data,units.y());
+    deliver(data);
+    return true;
 }
 void ExtendedDisplayWindow::focusOutEvent(QFocusEvent* e) {
     if (ready_) releaseInput();

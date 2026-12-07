@@ -83,9 +83,12 @@ void DisplayWindowInput::release() {
     drag_ = typing_ = {};
 }
 void DisplayWindowInput::dispatch(const std::string& m, const RECT& monitor) {
-    if (m.size() == 6 && m[0] == 'm') {
+    const bool positionedWheel=m.size()==9 && m[0]=='w';
+    if ((m.size()==6 && m[0]=='m') || positionedWheel) {
         point_.x = monitor.left + static_cast<int64_t>(display_wire::word(&m[1])) * (monitor.right-monitor.left-1) / 65535;
         point_.y = monitor.top + static_cast<int64_t>(display_wire::word(&m[3])) * (monitor.bottom-monitor.top-1) / 65535;
+    }
+    if (m.size()==6 && m[0]=='m') {
         const unsigned mask = static_cast<unsigned char>(m[5]) & 7;
         Target target = held_ ? drag_ : hitTest(point_, monitor);
         if (!held_ && mask) {
@@ -118,11 +121,11 @@ void DisplayWindowInput::dispatch(const std::string& m, const RECT& monitor) {
         }
         if (!(held_ & 1)) editAnchor_ = -1;
         if (!held_) { drag_ = {}; pushButton_ = false; }
-    } else if (m.size() == 5 && m[0] == 'w') {
+    } else if (positionedWheel || (m.size() == 5 && m[0] == 'w')) {
         Target target = hitTest(point_, monitor);
         if (!target.valid()) return;
         for (int axis = 0; axis < 2; ++axis) {
-            unsigned delta = display_wire::word(&m[1+axis*2]);
+            unsigned delta = display_wire::word(m.data()+(positionedWheel ? 5 : 1)+axis*2);
             if (delta) PostMessageW(target.window, axis ? WM_MOUSEWHEEL : WM_MOUSEHWHEEL,
                                     MAKEWPARAM(buttonFlags(held_), delta), coordinates(point_));
         }

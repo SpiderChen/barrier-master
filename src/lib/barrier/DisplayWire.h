@@ -8,6 +8,7 @@ namespace display_wire {
 // Each message begins with an operation byte. O=open, C=close, P=poll,
 // S=preferred pixel width,height, R=release held inputs, M=pointer (normalized x,y,button mask), W=wheel
 // (signed x,y), K=virtual key (code,pressed), T=UTF-16 text.
+// W? / W+ negotiate W with normalized pointer x,y followed by signed wheel x,y.
 // Lowercase m,w,k,t select directed window input. A acknowledges support after S.
 // V=full width,height,preview width,height + JPEG.
 // Replies: B=capture pending, N=no pixels, E=error text, F=frame width,height,x,y,w,h + JPEG.
@@ -20,6 +21,12 @@ inline void append(std::string& out, unsigned value) {
 }
 // Identifies input destined for the host desktop to its own sharing hook.
 constexpr uintptr_t windowsInputTag = 0x42584450;
+// Quartz converts scroll units for Mac applications. Carry the original
+// signed Barrier deltas alongside the event for a Windows viewer round trip.
+constexpr uint64_t macWheelTag = UINT64_C(0x4258574800000000);
+inline uint64_t macWheelData(int x, int y) {
+    return macWheelTag | (uint64_t(uint16_t(x))<<16) | uint16_t(y);
+}
 // Clients that never send a preferred size expect the original 720p limit.
 constexpr unsigned maxDisplays = 4;
 // H carries start/end flags, canvas dimensions and a fragment of one Annex B access unit.

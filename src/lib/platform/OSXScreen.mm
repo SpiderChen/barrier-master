@@ -28,6 +28,7 @@
 #include "platform/OSXMediaKeySupport.h"
 #include "platform/OSXPasteboardPeeker.h"
 #include "barrier/Clipboard.h"
+#include "barrier/DisplayWire.h"
 #include "barrier/KeyMap.h"
 #include "barrier/ClientApp.h"
 #include "mt/CondVar.h"
@@ -669,12 +670,19 @@ void
 OSXScreen::fakeMouseWheel(SInt32 xDelta, SInt32 yDelta) const
 {
 	if (xDelta != 0 || yDelta != 0) {
-		// create a scroll event, post it and release it.  not sure if kCGScrollEventUnitLine
-		// is the right choice here over kCGScrollEventUnitPixel
+        const bool precise = xDelta%40 || yDelta%40;
+        auto macDelta = [this,precise](SInt32 delta) -> SInt32 {
+            if (!precise) return mapScrollWheelFromBarrier(delta);
+            return delta==0 ? 0 : (delta>0 ? 1 : -1)*std::max(1,(std::abs(delta)+2)/4);
+        };
 		CGEventRef scrollEvent = CGEventCreateScrollWheelEvent(
-			NULL, kCGScrollEventUnitLine, 2,
-			mapScrollWheelFromBarrier(yDelta),
-			-mapScrollWheelFromBarrier(xDelta));
+			NULL, precise ? kCGScrollEventUnitPixel : kCGScrollEventUnitLine, 2,
+			macDelta(yDelta), -macDelta(xDelta));
+        if (!scrollEvent) return;
+        if (m_cursorPosValid)
+            CGEventSetLocation(scrollEvent,CGPointMake(m_xCursor,m_yCursor));
+        CGEventSetIntegerValueField(scrollEvent,kCGEventSourceUserData,
+                                    display_wire::macWheelData(xDelta,yDelta));
 
         // Fix for sticky keys
         CGEventFlags modifiers = m_keyState->getModifierStateAsOSXFlags();
