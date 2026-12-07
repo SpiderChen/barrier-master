@@ -4,6 +4,7 @@
 #define NOMINMAX
 #endif
 #include "server/DisplayVideoEncoder.h"
+#include "barrier/DisplayWire.h"
 #include <windows.h>
 #include <mfapi.h>
 #include <mferror.h>
@@ -16,13 +17,13 @@
 
 using Microsoft::WRL::ComPtr;
 namespace {
-void setCodec(ICodecAPI* codec, const GUID& setting, ULONG v, bool boolean = false) {
-    if (!codec) return;
+HRESULT setCodec(ICodecAPI* codec, const GUID& setting, ULONG v, bool boolean = false) {
+    if (!codec) return E_NOINTERFACE;
     VARIANT value{};
     value.vt = boolean ? VT_BOOL : VT_UI4;
     if (boolean) value.boolVal = v ? VARIANT_TRUE : VARIANT_FALSE;
     else value.ulVal = v;
-    codec->SetValue(&setting,&value);
+    return codec->SetValue(&setting,&value);
 }
 bool videoType(IMFMediaType* type,const GUID& format,unsigned w,unsigned h) {
     return SUCCEEDED(type->SetGUID(MF_MT_MAJOR_TYPE,MFMediaType_Video)) &&
@@ -32,18 +33,22 @@ bool videoType(IMFMediaType* type,const GUID& format,unsigned w,unsigned h) {
            SUCCEEDED(MFSetAttributeRatio(type,MF_MT_PIXEL_ASPECT_RATIO,1,1)) &&
            SUCCEEDED(type->SetUINT32(MF_MT_INTERLACE_MODE,MFVideoInterlace_Progressive));
 }
-void toNV12(const BYTE* src,int sw,int sh,BYTE* out,int w,int h) {
-    BYTE* uv=out+w*h;
-    for (int y=0;y<h;y++) {
-        const BYTE* line=src+(y*sh/h)*sw*4;
-        for (int x=0;x<w;x++) {
-            const BYTE* p=line+4*(x*sw/w);
-            int b=p[0],g=p[1],r=p[2];
-            out[y*w+x]=static_cast<BYTE>(16+((66*r+129*g+25*b+128)>>8));
-            if (!(y%2) && !(x%2)) {
-                uv[(y/2)*w+x]=static_cast<BYTE>(128+((-38*r-74*g+112*b+128)>>8));
-                uv[(y/2)*w+x+1]=static_cast<BYTE>(128+((112*r-94*g-18*b+128)>>8));
+// NV12 stores one chroma sample for each 2x2 block of desktop pixels.
+void toNV12(const BYTE* src, BYTE* out, int w, int h) {
+    BYTE* uv = out + w*h;
+    for (int y = 0; y < h; y += 2) {
+        for (int x = 0; x < w; x += 2) {
+            int red = 0, green = 0, blue = 0;
+            for (int dy = 0; dy < 2; ++dy) {
+                for (int dx = 0; dx < 2; ++dx) {
+                    const int i = (y+dy)*w + x+dx;
+                    const BYTE* p = src + 4*i;
+                    out[i] = static_cast<BYTE>(16 + ((66*p[2]+129*p[1]+25*p[0]+128)>>8));
+                    blue += p[0]; green += p[1]; red += p[2];
+                }
             }
+            uv[(y/2)*w+x] = static_cast<BYTE>(128 + ((-38*red-74*green+112*blue+512)>>10));
+            uv[(y/2)*w+x+1] = static_cast<BYTE>(128 + ((112*red-94*green-18*blue+512)>>10));
         }
     }
 }
@@ -75,11 +80,11 @@ struct DisplayVideoEncoder::Impl {
         candidate->QueryInterface(IID_ICodecAPI,reinterpret_cast<void**>(codec.GetAddressOf()));
         setCodec(codec.Get(), CODECAPI_AVLowLatencyMode,1,true);
         setCodec(codec.Get(), CODECAPI_AVEncMPVDefaultBPictureCount,0);
-        setCodec(codec.Get(), CODECAPI_AVEncCommonRateControlMode,eAVEncCommonRateControlMode_CBR);
-        setCodec(codec.Get(), CODECAPI_AVEncCommonQualityVsSpeed,5);
-        setCodec(codec.Get(), CODECAPI_AVEncCommonMeanBitRate,bitrate);
-        setCodec(codec.Get(), CODECAPI_AVEncCommonMaxBitRate,bitrate);
-        setCodec(codec.Get(), CODECAPI_AVEncCommonBufferSize,bitrate/8/4);
+        // Let a scene cut spend more bytes. The transport paces completed
+        // pictures against the link budget, including large intra frames.
+        const ULONG quality = bitrate <= 8000000 ? 70 : 85;
+        if (FAILED(setCodec(codec.Get(), CODECAPI_AVEncCommonRateControlMode, eAVEncCommonRateControlMode_Quality)) ||
+            FAILED(setCodec(codec.Get(), CODECAPI_AVEncCommonQuality, quality))) return false;
         ComPtr<IMFMediaType> in,out;
         if (FAILED(MFCreateMediaType(&out)) || !videoType(out.Get(),MFVideoFormat_H264,w,h) ||
             FAILED(out->SetUINT32(MF_MT_AVG_BITRATE,bitrate)) ||
@@ -88,9 +93,6 @@ struct DisplayVideoEncoder::Impl {
             FAILED(MFCreateMediaType(&in)) || !videoType(in.Get(),MFVideoFormat_NV12,w,h) ||
             FAILED(candidate->SetInputType(0,in.Get(),0)) ||
             FAILED(candidate->GetOutputStreamInfo(0,&output))) return false;
-        // Set the QP floor after type negotiation. On busy desktops the first
-        // intra frame can otherwise consume hundreds of milliseconds of link time.
-        setCodec(codec.Get(), CODECAPI_AVEncVideoMinQP,bitrate<=1500000 ? 40 : bitrate<=8000000 ? 33 : 27);
         candidate->ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING,0);
         candidate->ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM,0);
         encoder=std::move(candidate);
@@ -99,9 +101,9 @@ struct DisplayVideoEncoder::Impl {
 };
 DisplayVideoEncoder::DisplayVideoEncoder() = default;
 DisplayVideoEncoder::~DisplayVideoEncoder() = default;
-void DisplayVideoEncoder::restart() { if (impl_) impl_->width=0; }
-bool DisplayVideoEncoder::encode(const unsigned char* src,int sw,int sh,int w,int h,unsigned bitrate,std::string& bytes) {
+bool DisplayVideoEncoder::encode(const unsigned char* src,int w,int h,unsigned bitrate,std::string& bytes) {
     bytes.clear();
+    if (w < 2 || h < 2 || w%2 || h%2) return false;
     if (!impl_) impl_.reset(new Impl);
     auto& e=*impl_;
     if (e.width!=w || e.height!=h || e.rate!=bitrate) e.configure(w,h,bitrate);
@@ -112,7 +114,7 @@ bool DisplayVideoEncoder::encode(const unsigned char* src,int sw,int sh,int w,in
     BYTE* p=nullptr;
     if (FAILED(MFCreateMemoryBuffer(n,&input)) || FAILED(MFCreateSample(&sample)) ||
         FAILED(input->Lock(&p,nullptr,nullptr))) return false;
-    toNV12(src,sw,sh,p,w,h);
+    toNV12(src,p,w,h);
     input->Unlock();
     input->SetCurrentLength(n); sample->AddBuffer(input.Get());
     sample->SetSampleTime(e.frame*10000000/60);
@@ -136,7 +138,7 @@ bool DisplayVideoEncoder::encode(const unsigned char* src,int sw,int sh,int w,in
     ComPtr<IMFMediaBuffer> data;
     DWORD length=0;
     if (FAILED(result->ConvertToContiguousBuffer(&data)) || FAILED(data->Lock(&p,nullptr,&length))) return false;
-    if (length && length<=2*1024*1024) bytes.assign(reinterpret_cast<const char*>(p),length);
+    if (length && length<=display_wire::maxVideoAccessUnit) bytes.assign(reinterpret_cast<const char*>(p),length);
     data->Unlock();
     return bytes.size()==length;
 }

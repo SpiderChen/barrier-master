@@ -257,8 +257,8 @@ struct WindowsExtendedDisplay::Impl {
     static std::chrono::milliseconds settleDelay() { return std::chrono::milliseconds(100); }
     bool videoFailed=false;
     unsigned videoWarmup=0;
-    int motionEdge=0;
-    Clock::time_point nextUpscale{};
+    // DisplayCapture keeps this buffer valid until the capture thread reads again.
+    unsigned char* pendingPatchPixels = nullptr;
     Clock::time_point opened, nextFrame{}, refreshLayout{};
     RECT bounds{};
     std::wstring device;
@@ -288,10 +288,7 @@ struct WindowsExtendedDisplay::Impl {
     int refinementStripRows = 192;
     std::vector<unsigned char> previous;
     std::vector<bool> initialized;
-    std::vector<unsigned char> sample, thumbnail;
-    Clock::time_point lastPreview{};
     bool adaptive = false;
-    unsigned previewTier = 0;
     void restorePointer() {
         POINT current{};
         INPUT move{};
@@ -336,7 +333,6 @@ struct WindowsExtendedDisplay::Impl {
     void captureLoop();
     std::string frame();
     std::string videoFrame(unsigned char*);
-    std::string preview(unsigned char* pixels);
     std::string encode(unsigned char* pixels);
 };
 WindowsExtendedDisplay::WindowsExtendedDisplay() : impl_(new Impl) {}
@@ -381,10 +377,10 @@ void WindowsExtendedDisplay::Impl::captureLoop() {
         if (pollTime < nextFrame) {
             // Use spare polls between captures to finish the current full-width
             // pass. The next capture can still interrupt it for real motion.
-            if (currentRate && requestedRate.load()==currentRate && !videoWarmup &&
-                !videoFailed && !lastVideoPixels.empty() && !initialized[scanRow] &&
-                pollTime-lastBroadMotion >= settleDelay())
-                packet = encode(lastVideoPixels.data());
+            if (pendingPatchPixels && requestedRate.load()==currentRate) {
+                packet = encode(pendingPatchPixels);
+                if (packet == "N") pendingPatchPixels = nullptr;
+            }
             else packet = adaptive ? "B" : "N";
         }
         else if (!interactiveDesktop()) packet = "EThe Windows desktop is locked.";
@@ -446,7 +442,7 @@ std::string WindowsExtendedDisplay::Impl::pollFrame() {
         result.swap(completed);
         completed.clear();
     }
-    if (!captureRequested && completed.empty()) {
+    if (wireFrame.empty() && !captureRequested && completed.empty()) {
         captureRequested = true;
         captureWake.notify_one();
     }
@@ -455,16 +451,15 @@ std::string WindowsExtendedDisplay::Impl::pollFrame() {
 std::string WindowsExtendedDisplay::Impl::frame() {
     const auto now = Clock::now();
     if (now < nextFrame) return adaptive ? "B" : "N";
+    pendingPatchPixels = nullptr;
     const unsigned rate=requestedRate.load();
     if (rate!=currentRate) {
         currentRate=rate;
-        motionEdge=0;
         video.reset();
         lastVideoPixels.clear();
         videoFailed=false;
         videoWarmup=0;
         scanRow=0;
-        sample.clear();
         std::fill(initialized.begin(),initialized.end(),false);
     }
     nextFrame = now + std::chrono::milliseconds(currentRate && !videoFailed ? 16 : adaptive ? 32 : 65);
@@ -474,9 +469,9 @@ std::string WindowsExtendedDisplay::Impl::frame() {
     if (w != width || h != height) {
         width = w; height = h; scanRow = 0;
         refinementStripRows=192;
-        sample.clear();
         video.reset();
-        motionEdge=0;
+        videoFailed=false;
+        videoWarmup=0;
         lastVideoPixels.clear();
         previous.assign(w*h*4, 0);
         initialized.assign(h, false);
@@ -486,10 +481,10 @@ std::string WindowsExtendedDisplay::Impl::frame() {
     if (currentRate && !videoFailed) {
         auto packet=videoFrame(pixels);
         if (!packet.empty()) return packet;
-        if (!videoFailed) return encode(pixels);
     }
-    std::string result = adaptive ? preview(pixels) : std::string();
-    return result.empty() ? encode(pixels) : result;
+    auto patch = encode(pixels);
+    if (adaptive && patch != "N") pendingPatchPixels = pixels;
+    return patch;
 }
 std::string WindowsExtendedDisplay::Impl::videoFrame(unsigned char* pixels) {
     const auto now=Clock::now();
@@ -506,31 +501,17 @@ std::string WindowsExtendedDisplay::Impl::videoFrame(unsigned char* pixels) {
         // existing region encoder, without streaming repeated video frames.
         return now-lastBroadMotion<settleDelay() ? "N" : std::string();
     }
-    const unsigned bitrate=imageBudget.share(slot,currentRate);
-    const int limit=bitrate<=1500000 ? 800 : bitrate<=8000000 ? 1280 : 1920;
-    motionEdge=motionEdge ? std::min(motionEdge,limit) : limit;
     if (!video) video.reset(new DisplayVideoEncoder);
     std::string data;
-    // No discarded access unit may be referenced by a later P frame.
-    // Restart at a lower size if a busy frame would stall input feedback.
-    for (;;) {
-        const double scale=std::min(1.,double(motionEdge)/std::max(width,height));
-        const int w=std::max(16,int(width*scale)/2*2), h=std::max(16,int(height*scale)/2*2);
-        if (!video->encode(pixels,width,height,w,h,bitrate,data)) {
-            videoFailed=true;
-            return {};
-        }
-        if (data.size()<=bitrate/8/14 || motionEdge<=256) break;
-        video->restart();
-        motionEdge=std::max(256,motionEdge*2/3);
-        nextUpscale=now+std::chrono::seconds(3);
-    }
-    if (!data.empty() && motionEdge<limit && data.size()<bitrate/8/120 && now>nextUpscale) {
-        motionEdge=std::min(limit,motionEdge*3/2);
-        nextUpscale=now+std::chrono::seconds(3);
+    if (!video->encode(pixels,width,height,currentRate,data)) {
+        videoFailed=true;
+        return {};
     }
     if (data.empty()) { videoWarmup=1; return "B"; }
     videoWarmup=0;
+    const unsigned share=imageBudget.share(slot,currentRate);
+    const auto period=std::chrono::microseconds(data.size()*UINT64_C(8000000)/share);
+    nextFrame=std::max(nextFrame,now+std::chrono::duration_cast<Clock::duration>(period));
     std::fill(initialized.begin(),initialized.end(),false);
     scanRow=0;
     std::string result="H";
@@ -562,55 +543,6 @@ std::string jpeg(unsigned char* pixels, int w, int h, int stride, ULONG quality)
     return data;
 }
 }
-// Compare a spatial sample with the last transmitted view. During scrolling
-// send one complete view. Restore native-resolution regions once motion stops.
-std::string WindowsExtendedDisplay::Impl::preview(unsigned char* pixels) {
-    std::vector<unsigned char> current;
-    current.reserve(32 * 24 * 3);
-    unsigned changed = 0;
-    for (int row = 0; row < 24; ++row) {
-        for (int col = 0; col < 32; ++col) {
-            const auto* p = pixels + 4*((height*(2*row+1)/48)*width + width*(2*col+1)/64);
-            const auto i = current.size();
-            current.insert(current.end(), p, p+3);
-            if (!sample.empty() && (std::abs(int(sample[i])-p[0]) +
-                std::abs(int(sample[i+1])-p[1]) + std::abs(int(sample[i+2])-p[2])) > 48) ++changed;
-        }
-    }
-    const auto now = Clock::now();
-    if (!sample.empty() && changed < 30) {
-        if (now-lastPreview < std::chrono::milliseconds(110)) return "B";
-        sample.swap(current);
-        return {};
-    }
-    // Aim for 20 motion updates per second within the common byte budget.
-    // Reduce spatial detail when a busy scene costs too much to encode.
-    constexpr int edges[] = {640, 448, 320, 224, 160};
-    for (unsigned tier = previewTier; tier < sizeof(edges)/sizeof(edges[0]); ++tier) {
-        const int edge = edges[tier];
-        const double scale = std::min(1., double(edge)/std::max(width,height));
-        const int w = std::max(1, int(width*scale)), h = std::max(1, int(height*scale));
-        thumbnail.resize(w*h*4);
-        for (int y = 0; y < h; ++y) {
-            const auto* line = pixels + (y*height/h)*width*4;
-            for (int x = 0; x < w; ++x)
-                std::memcpy(&thumbnail[(y*w+x)*4], line+(x*width/w)*4, 4);
-        }
-        auto data = jpeg(thumbnail.data(), w, h, w*4, 50);
-        if (data.empty() || data.size()+9 > display_wire::imageBurstBytes) continue;
-        previewTier = tier && data.size() < display_wire::bytes_per_second/45 ? tier-1 : tier;
-        if (!imageBudget.consume(data.size()+9)) return "B";
-        std::string result = "V";
-        for (int n : {width,height,w,h}) display_wire::append(result,n);
-        result += data;
-        lastPreview = now;
-        sample.swap(current);
-        std::fill(initialized.begin(), initialized.end(), false);
-        scanRow = 0;
-        return result;
-    }
-    return {};
-}
 std::string WindowsExtendedDisplay::Impl::encode(unsigned char* pixels) {
     const int stride = width * 4;
     int y = scanRow;
@@ -635,11 +567,11 @@ std::string WindowsExtendedDisplay::Impl::encode(unsigned char* pixels) {
     rows = last - y + 1;
     const int w = right-left+1;
     for (; rows > 0; rows /= 2) {
-        auto data = jpeg(pixels+y*stride+4*left, w, rows, stride, 65);
+        auto data = jpeg(pixels+y*stride+4*left, w, rows, stride, 85);
         if (rows == 1 && !data.empty() && data.size()+13 > display_wire::imageBurstBytes)
-            data = jpeg(pixels+y*stride+4*left, w, rows, stride, 25);
+            data = jpeg(pixels+y*stride+4*left, w, rows, stride, 60);
         if (data.empty() || data.size()+13 > display_wire::imageBurstBytes) continue;
-        if (!imageBudget.consume(data.size()+13)) return "N";
+        if (!imageBudget.consume(data.size()+13)) return adaptive ? "B" : "N";
         if (refining) {
             // Fit the next strip to the existing packet budget without first
             // recompressing the same rows at several oversized heights.

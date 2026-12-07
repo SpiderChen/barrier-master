@@ -9,9 +9,7 @@ class DisplayVideoEncoder {
 public:
     DisplayVideoEncoder();
     ~DisplayVideoEncoder();
-    void restart();
-    bool encode(const unsigned char* bgra, int sourceWidth, int sourceHeight,
-                int width, int height, unsigned bitrate, std::string& annexB);
+    bool encode(const unsigned char* bgra, int width, int height, unsigned bitrate, std::string& annexB);
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;
