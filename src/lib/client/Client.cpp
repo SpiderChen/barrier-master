@@ -282,6 +282,9 @@ void
 Client::enter(SInt32 xAbs, SInt32 yAbs, UInt32, KeyModifierMask mask, bool)
 {
     m_active = true;
+#ifndef _WIN32
+    notifyDisplayInputSource();
+#endif
     m_screen->mouseMove(xAbs, yAbs);
     m_screen->enter(mask);
 
@@ -295,6 +298,9 @@ bool
 Client::leave()
 {
     m_active = false;
+#ifndef _WIN32
+    notifyDisplayInputSource();
+#endif
 
     m_screen->leave();
 
@@ -609,6 +615,8 @@ Client::cleanupScreen()
     }
     displaySocket_.reset();
     displayWindowIds_.clear();
+    inputSourceSubscribers_.clear();
+    m_active = false;
     supportsMultipleDisplays_ = false;
 #endif
     if (m_server != NULL) {
@@ -826,6 +834,12 @@ Client::handleResume(const Event&, void*)
 }
 
 #ifndef _WIN32
+void Client::notifyDisplayInputSource()
+{
+    for (auto id : inputSourceSubscribers_)
+        displaySocket_->reply(id,m_active ? "host-input" : "local-input");
+}
+
 void Client::pollDisplay(const Event&, void*)
 {
     displaySocket_->poll([this](UInt32 id, const std::string& data) {
@@ -842,12 +856,20 @@ void Client::pollDisplay(const Event&, void*)
             displayWindowIds_.insert(id);
         }
         if (!displayWindowIds_.count(id)) return;
+        if (data=="watch-input") {
+            inputSourceSubscribers_.insert(id);
+            displaySocket_->reply(id,m_active ? "host-input" : "local-input");
+            return;
+        }
         ProtocolUtil::writef(m_stream, kMsgDExtendedDisplay, id, &data);
         if (data == "O" && !supportsMultipleDisplays_) {
             const std::string capability = "L";
             ProtocolUtil::writef(m_stream, kMsgDExtendedDisplay, id, &capability);
         }
-        if (data == "C") displayWindowIds_.erase(id);
+        if (data == "C") {
+            displayWindowIds_.erase(id);
+            inputSourceSubscribers_.erase(id);
+        }
     });
 }
 #endif

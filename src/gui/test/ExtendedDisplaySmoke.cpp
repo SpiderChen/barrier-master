@@ -57,6 +57,17 @@ int main(int argc, char** argv) {
     motionBuffer.open(QIODevice::WriteOnly);
     if (!patch.save(&motionBuffer,"JPEG")) return 2;
     preview += motion.toStdString();
+    QImage half(1920,480,QImage::Format_RGB32);
+    half.fill(Qt::green);
+    QByteArray detail;
+    QBuffer detailBuffer(&detail);
+    detailBuffer.open(QIODevice::WriteOnly);
+    if (!half.save(&detailBuffer,"JPEG")) return 31;
+    auto strip = [&](int y) {
+        std::string packet="F";
+        for (int n : {1920,960,0,y,1920,480}) display_wire::append(packet,n);
+        return packet+detail.toStdString();
+    };
     QWidget main;
     main.show();
     QCheckBox independentControl(&main);
@@ -113,7 +124,8 @@ int main(int argc, char** argv) {
     bool firstClosed = false, secondUpdated = false, fixedRequested = false, backToAuto = false;
     bool previewed=false, refined=false, resized=false;
     bool landscapeCapped=false;
-    bool macRequested=false;
+    bool macRequested=false, watchingInput=false, hostPressed=false, hostReleased=false, waitingForLocal=false;
+    int refineStep=0;
     QTimer timer;
     QObject::connect(&timer,&QTimer::timeout,[&]{
         core.poll([&](uint32_t id, const std::string& m){
@@ -150,6 +162,7 @@ int main(int argc, char** argv) {
                 return;
             }
             if (m=="O") { opened=true; core.reply(id,"N"); }
+            else if (m=="watch-input") { watchingInput=true; core.reply(id,"local-input"); }
             else if (m.size()==5 && m[0]=='S') {
                 QSize requested(display_wire::word(m.data()+1), display_wire::word(m.data()+3));
                 core.reply(id,"A");
@@ -184,18 +197,24 @@ int main(int argc, char** argv) {
             else if (m=="P" && !previewed) { previewed=true; core.reply(id,preview); }
             else if (m=="P" && !refined) {
                 auto pixels = viewer->grab().toImage();
-                if (pixels.pixelColor(pixels.width()/2,pixels.height()/2).blue()>200) {
-                    refined=true;
-                    core.reply(id,frame);
-                    return;
+                const auto top=pixels.pixelColor(pixels.width()/2,pixels.height()/3);
+                const auto bottom=pixels.pixelColor(pixels.width()/2,pixels.height()*2/3);
+                if (refineStep<3 && (top.blue()<200 || bottom.blue()<200)) { app.exit(8); return; }
+                switch (refineStep++) {
+                    case 0: core.reply(id,strip(0)); break;
+                    case 1: core.reply(id,"N"); break;
+                    case 2: core.reply(id,strip(480)); break;
+                    default:
+                        if (top.green()<200 || bottom.green()<200) { app.exit(32); return; }
+                        refined=true;
+                        core.reply(id,frame);
                 }
-                app.exit(8);
             }
             else if (m=="P" && !rendered) {
                 auto pixels = viewer->grab().toImage();
                 if (pixels.pixelColor(pixels.width()/2,pixels.height()/2).red()<200 ||
                     pixels.pixelColor(2,pixels.height()-2).red()>25 ||
-                    pixels.pixelColor(pixels.width()/4,pixels.height()/2).blue()<200) { app.exit(3); return; }
+                    pixels.pixelColor(pixels.width()/4,pixels.height()/2).green()<200) { app.exit(3); return; }
                 rendered=true;
                 independentControl.setChecked(true);
                 if (systemInput->isChecked() || secondSystem->isChecked()) { app.exit(28); return; }
@@ -215,21 +234,39 @@ int main(int argc, char** argv) {
                 if (m[5]==0 && pressed) released=true;
             }
             else if (m.size()==3 && m[0]=='t' && display_wire::word(&m[1])=='x') {
-                systemInput->trigger();
-                if (!systemInput->isChecked() || secondSystem->isChecked()) { app.exit(29); return; }
-                independentControl.setChecked(false);
-                if (!secondSystem->isChecked()) { app.exit(30); return; }
+                if (!watchingInput) { app.exit(33); return; }
+                core.reply(id,"host-input");
                 usingSystem=true;
-                QMouseEvent click(QEvent::MouseButtonPress,QPointF(200,150),Qt::LeftButton,Qt::LeftButton,Qt::NoModifier);
-                QMouseEvent release(QEvent::MouseButtonRelease,QPointF(200,150),Qt::LeftButton,Qt::NoButton,Qt::NoModifier);
+            }
+            else if (usingSystem && m=="R" && !hostPressed) {
+                // A forwarded click can disagree with the physical Mac button mask.
+                QMouseEvent click(QEvent::MouseButtonPress,QPointF(200,150),Qt::LeftButton,Qt::NoButton,Qt::NoModifier);
+                QMouseEvent release(QEvent::MouseButtonRelease,QPointF(200,150),Qt::LeftButton,Qt::LeftButton,Qt::NoModifier);
                 QApplication::sendEvent(viewer,&click);
                 QApplication::sendEvent(viewer,&release);
                 QKeyEvent key(QEvent::KeyPress,Qt::Key_Y,Qt::NoModifier,"y");
                 QApplication::sendEvent(viewer,&key);
+                hostPressed=true;
             }
-            else if (usingSystem && m.size()==6 && m[0]=='M' && m[5]==1) systemClicked=true;
+            else if (usingSystem && m.size()==6 && m[0]=='M') {
+                if (m[5]==1) systemClicked=true;
+                if (m[5]==0 && systemClicked) hostReleased=true;
+            }
             else if (usingSystem && m.size()==3 && m[0]=='T' && display_wire::word(&m[1])=='y') {
-                if (!systemClicked) { app.exit(19); return; }
+                if (!hostReleased) { app.exit(19); return; }
+                core.reply(id,"local-input");
+                waitingForLocal=true;
+            }
+            else if (waitingForLocal && m=="R") {
+                waitingForLocal=false;
+                QKeyEvent key(QEvent::KeyPress,Qt::Key_Z,Qt::NoModifier,"z");
+                QApplication::sendEvent(viewer,&key);
+            }
+            else if (m.size()==3 && m[0]=='t' && display_wire::word(&m[1])=='z') {
+                systemInput->trigger();
+                if (!systemInput->isChecked() || secondSystem->isChecked()) { app.exit(29); return; }
+                independentControl.setChecked(false);
+                if (!secondSystem->isChecked()) { app.exit(30); return; }
                 typed=true;
                 fixed->trigger();
             }

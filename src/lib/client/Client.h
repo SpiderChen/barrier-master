@@ -257,6 +257,8 @@ private:
     double              m_lastAudioChunkTime;
 #ifndef _WIN32
     std::set<UInt32> displayWindowIds_;
+    std::set<UInt32> inputSourceSubscribers_;
+    void notifyDisplayInputSource();
     bool supportsMultipleDisplays_ = false;
     std::unique_ptr<DisplayLocalSocket> displaySocket_;
     EventQueueTimer* displayTimer_ = nullptr;
