@@ -214,9 +214,17 @@ jobs:
         shell: bash
         run: |
           if ! sh -x ./clean_build.sh 2>&1 | tee "$RUNNER_TEMP/barrier-mac-build.log"; then
-            awk '/error:|Undefined symbols|ld: |CMake Error/ { print "::error::" $0 }' "$RUNNER_TEMP/barrier-mac-build.log"
+            awk '/error:|Undefined symbols|ld: error|CMake Error/ { print "::error::" $0 }' "$RUNNER_TEMP/barrier-mac-build.log"
             exit 1
           fi
+
+      - name: Upload macOS build diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: barrier-macos-intel-gui-build-logs
+          path: ${{ runner.temp }}/barrier-mac-build.log
+          if-no-files-found: ignore
 
       - name: Verify extended display window and disk image
         run: |
