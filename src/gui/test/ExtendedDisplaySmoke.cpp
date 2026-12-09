@@ -6,8 +6,10 @@
 #include <QApplication>
 #include <QBuffer>
 #include <QFile>
+#include <QInputMethodEvent>
 #include <QMenu>
 #include <QKeyEvent>
+#include <QLineEdit>
 #include <QMouseEvent>
 #include <QWheelEvent>
 #include <QTemporaryDir>
@@ -69,6 +71,8 @@ int main(int argc, char** argv) {
         return packet+detail.toStdString();
     };
     QWidget main;
+    QLineEdit editor;
+    editor.show();
     main.show();
     auto* viewer = new ExtendedDisplayWindow(path,nullptr);
     auto* second = new ExtendedDisplayWindow(path,nullptr);
@@ -76,6 +80,7 @@ int main(int argc, char** argv) {
     second->show();
     viewer->resize(400,300);
     viewer->show();
+    viewer->activateWindow();
     bool opened=false, rendered=false, pressed=false, released=false, typed=false;
     const QRect secondGeometry = second->geometry();
     main.close();
@@ -119,6 +124,20 @@ int main(int argc, char** argv) {
     auto scroll=[&](QPoint at,QPoint angle,QPoint pixels) {
         QWheelEvent event(at,viewer->mapToGlobal(at),pixels,angle,Qt::NoButton,Qt::NoModifier,Qt::NoScrollPhase,false);
         QApplication::sendEvent(viewer,&event);
+    };
+    auto tryUnselectedInput=[&] {
+        QKeyEvent key(QEvent::KeyPress,Qt::Key_B,Qt::NoModifier,"b");
+        QApplication::sendEvent(viewer,&key);
+        QKeyEvent functionKey(QEvent::KeyPress,Qt::Key_F1,Qt::NoModifier);
+        QApplication::sendEvent(viewer,&functionKey);
+        QKeyEvent shortcut(QEvent::ShortcutOverride,Qt::Key_B,Qt::ControlModifier);
+        shortcut.ignore();
+        QApplication::sendEvent(viewer,&shortcut);
+        QInputMethodEvent ime;
+        ime.setCommitString(QStringLiteral("中"));
+        QApplication::sendEvent(viewer,&ime);
+        if (shortcut.isAccepted() || viewer->testAttribute(Qt::WA_InputMethodEnabled))
+            app.exit(40);
     };
     std::string route("UL\0\0\0\0",6);
     bool negotiatedRoute=false;
@@ -164,6 +183,10 @@ int main(int argc, char** argv) {
                 }
                 if (m=="C") app.exit(secondUpdated && opened && rendered && pressed && released && typed && resized ? 0 : 11);
                 return;
+            }
+            if (m[0]=='K' || (m.size()==3 && m[0]=='T' &&
+                (display_wire::word(&m[1])=='b' || display_wire::word(&m[1])==0x4e2d))) {
+                app.exit(41); return;
             }
             if (m=="O") { opened=true; core.reply(id,"N"); }
             else if (m=="U?") { negotiatedRoute=true; core.reply(id,route); }
@@ -222,6 +245,8 @@ int main(int argc, char** argv) {
                     pixels.pixelColor(2,pixels.height()-2).red()>25 ||
                     pixels.pixelColor(pixels.width()/4,pixels.height()/2).green()<200) { app.exit(3); return; }
                 rendered=true;
+                if (!viewer->testAttribute(Qt::WA_ShowWithoutActivating)) { app.exit(42); return; }
+                tryUnselectedInput();
                 QPointF center(200,150);
                 QMouseEvent press(QEvent::MouseButtonPress,center,Qt::LeftButton,Qt::LeftButton,Qt::NoModifier);
                 QMouseEvent release(QEvent::MouseButtonRelease,center,Qt::LeftButton,Qt::NoButton,Qt::NoModifier);
@@ -249,6 +274,7 @@ int main(int argc, char** argv) {
                 scroll({200,150},{0,-120},{});
                 for (int i=0;i<4;++i) scroll({200,150},{},{10,0});
                 scroll({2,2},{0,120},{}); // letterbox
+                tryUnselectedInput();
                 // A forwarded click can disagree with the physical Mac button mask.
                 QMouseEvent click(QEvent::MouseButtonPress,QPointF(200,150),Qt::LeftButton,Qt::NoButton,Qt::NoModifier);
                 QMouseEvent release(QEvent::MouseButtonRelease,QPointF(200,150),Qt::LeftButton,Qt::LeftButton,Qt::NoModifier);
@@ -293,12 +319,29 @@ int main(int argc, char** argv) {
                 QMouseEvent hover(QEvent::MouseMove,QPointF(220,150),Qt::NoButton,Qt::NoButton,Qt::NoModifier);
                 QApplication::sendEvent(viewer,&hover);
                 QTimer::singleShot(30,viewer,[&] {
+                    tryUnselectedInput();
+                    QMouseEvent margin(QEvent::MouseButtonPress,QPointF(2,2),Qt::LeftButton,Qt::LeftButton,Qt::NoModifier);
+                    QApplication::sendEvent(viewer,&margin);
+                    tryUnselectedInput();
+                    checkingDeactivation=false;
+                    QMouseEvent click(QEvent::MouseButtonPress,QPointF(200,150),Qt::LeftButton,Qt::LeftButton,Qt::NoModifier);
+                    QMouseEvent release(QEvent::MouseButtonRelease,QPointF(200,150),Qt::LeftButton,Qt::NoButton,Qt::NoModifier);
+                    QApplication::sendEvent(viewer,&click);
+                    QApplication::sendEvent(viewer,&release);
                     QKeyEvent key(QEvent::KeyPress,Qt::Key_Z,Qt::NoModifier,"z");
                     QApplication::sendEvent(viewer,&key);
                 });
             }
             else if (m.size()==3 && m[0]=='T' && display_wire::word(&m[1])=='z') {
                 if (!dragCancelled) { app.exit(37); return; }
+                QApplication::setActiveWindow(&editor);
+                editor.setFocus();
+                scroll({200,150},{},{0,5});
+                tryUnselectedInput();
+                if (QApplication::focusWidget()!=&editor) { app.exit(43); return; }
+                QKeyEvent edit(QEvent::KeyPress,Qt::Key_A,Qt::NoModifier,"a");
+                QApplication::sendEvent(QApplication::focusWidget(),&edit);
+                if (editor.text()!="a") { app.exit(44); return; }
                 typed=true;
                 fixed->trigger();
             }

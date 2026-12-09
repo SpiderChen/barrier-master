@@ -73,6 +73,7 @@ int windowsKey(int key) {
 ExtendedDisplayWindow::ExtendedDisplayWindow(const QString& path, QWidget* parent) :
     QWidget(parent,Qt::Window), status_(tr("Opening Windows extended display…"))
 {
+    setAttribute(Qt::WA_ShowWithoutActivating);
 #ifdef Q_OS_MAC
     if (QGuiApplication::platformName() == "cocoa") {
         setWindowFlag(Qt::WindowFullscreenButtonHint);
@@ -81,8 +82,6 @@ ExtendedDisplayWindow::ExtendedDisplayWindow(const QString& path, QWidget* paren
     }
 #endif
     setAttribute(Qt::WA_DeleteOnClose);
-    setAttribute(Qt::WA_InputMethodEnabled);
-    setFocusPolicy(Qt::StrongFocus);
     setMouseTracking(true);
     setWindowTitle(tr("Windows extended display"));
     createDisplayMenus();
@@ -90,7 +89,7 @@ ExtendedDisplayWindow::ExtendedDisplayWindow(const QString& path, QWidget* paren
     moveTimer_.setSingleShot(true);
     moveTimer_.setTimerType(Qt::PreciseTimer);
     connect(&moveTimer_, &QTimer::timeout, this, [this] {
-        if (isActiveWindow()) pointer(pendingPointer_,buttons_);
+        if (hasDesktopFocus()) pointer(pendingPointer_,buttons_);
     });
     resizeTimer_.setSingleShot(true);
     connect(&resizeTimer_, &QTimer::timeout, this, &ExtendedDisplayWindow::sendViewportSize);
@@ -118,6 +117,7 @@ ExtendedDisplayWindow::~ExtendedDisplayWindow() {
     socket_.abort();
 }
 void ExtendedDisplayWindow::fail(const QString& why) {
+    releaseInput();
     poll_.stop(); watchdog_.stop();
     ready_ = false;
     image_ = {};
@@ -206,10 +206,14 @@ void ExtendedDisplayWindow::createDisplayMenus() {
     bar->show();
 }
 void ExtendedDisplayWindow::releaseInput() {
+    setAttribute(Qt::WA_InputMethodEnabled, false);
     moveTimer_.stop();
     buttons_=Qt::NoButton;
     wheelRemainder_={};
     sendInput("R");
+}
+bool ExtendedDisplayWindow::hasDesktopFocus() const {
+    return testAttribute(Qt::WA_InputMethodEnabled) && hasFocus() && isActiveWindow();
 }
 bool ExtendedDisplayWindow::receiveVideo(const QByteArray& p) {
     if (p.size()<=6) return false;
@@ -384,13 +388,20 @@ void ExtendedDisplayWindow::pointer(QPoint pos, Qt::MouseButtons held) {
     sendInput(data);
 }
 void ExtendedDisplayWindow::mouseMoveEvent(QMouseEvent* e) {
-    if (!ready_ || !isActiveWindow() || (!hostControlsMac_ && !buttons_)) return;
+    if (!hasDesktopFocus() || (!hostControlsMac_ && !buttons_)) return;
     pendingPointer_=e->pos();
     if (!moveTimer_.isActive()) moveTimer_.start(6);
 }
 void ExtendedDisplayWindow::mousePressEvent(QMouseEvent* e) {
     moveTimer_.stop();
-    if (ready_ && viewport().contains(e->pos())) setFocus(Qt::MouseFocusReason);
+    if (!ready_) return;
+    if (viewport().contains(e->pos())) {
+        setAttribute(Qt::WA_InputMethodEnabled);
+        setFocus(Qt::MouseFocusReason);
+    } else if (!buttons_) {
+        releaseInput();
+        return;
+    }
     pointer(e->pos(),buttons_ | e->button());
 }
 void ExtendedDisplayWindow::mouseReleaseEvent(QMouseEvent* e) {
@@ -438,7 +449,11 @@ void ExtendedDisplayWindow::textInput(const QString& text) {
     if (data.size()>1) sendInput(data);
 }
 void ExtendedDisplayWindow::inputMethodEvent(QInputMethodEvent* e) {
-    if (ready_) textInput(e->commitString());
+    if (!hasDesktopFocus()) {
+        e->ignore();
+        return;
+    }
+    textInput(e->commitString());
     e->accept();
 }
 void ExtendedDisplayWindow::key(QKeyEvent* e) {
@@ -460,7 +475,7 @@ bool ExtendedDisplayWindow::event(QEvent* e) {
         e->type() == QEvent::WindowStateChange)
         resizeTimer_.start(350);
 #ifdef Q_OS_MAC
-    if (e->type()==QEvent::ShortcutOverride || e->type()==QEvent::KeyPress || e->type()==QEvent::KeyRelease) {
+    if (isActiveWindow() && (e->type()==QEvent::ShortcutOverride || e->type()==QEvent::KeyPress || e->type()==QEvent::KeyRelease)) {
         const auto* key = static_cast<QKeyEvent*>(e);
         // Qt maps the Mac Command key to ControlModifier. Reserve native
         // window commands even while the viewer is forwarding keyboard input.
@@ -480,9 +495,9 @@ bool ExtendedDisplayWindow::event(QEvent* e) {
         }
     }
 #endif
-    if (e->type()==QEvent::KeyPress || e->type()==QEvent::KeyRelease) {
+    if (hasDesktopFocus() && (e->type()==QEvent::KeyPress || e->type()==QEvent::KeyRelease)) {
         key(static_cast<QKeyEvent*>(e)); e->accept(); return true;
     }
-    if (e->type()==QEvent::ShortcutOverride && ready_) { e->accept(); return true; }
+    if (e->type()==QEvent::ShortcutOverride && hasDesktopFocus()) { e->accept(); return true; }
     return QWidget::event(e);
 }

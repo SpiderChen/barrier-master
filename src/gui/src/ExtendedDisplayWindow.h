@@ -27,6 +27,7 @@ private:
     void receive();
     void createDisplayMenus();
     void releaseInput();
+    bool hasDesktopFocus() const;
     bool applyJpeg(QSize, const QRect&, QImage, bool preview);
     bool receiveVideo(const QByteArray&);
     void sendViewportSize();
